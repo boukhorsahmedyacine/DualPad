@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.dualpad.controller"
-    android:versionCode="1"
-    android:versionName="1.0">
+    android:versionCode="2"
+    android:versionName="1.1.0">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
 
@@ -16,9 +16,8 @@
     <application
         android:label="DualPad"
         android:icon="@drawable/ic_launcher"
-        android:allowBackup="true"
-        android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen"
-        android:usesCleartextTraffic="true">
+        android:allowBackup="false"
+        android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
 
         <activity
             android:name=".MainActivity"

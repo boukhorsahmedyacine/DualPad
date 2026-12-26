@@ -8,39 +8,47 @@ import android.graphics.DashPathEffect;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
-import android.util.SparseArray;
+import android.view.DisplayCutout;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.WindowInsets;
 
 import java.util.ArrayList;
 import java.util.List;
 
 /**
  * Hardware-accelerated multi-touch landscape gamepad canvas.
- * Features:
- * - PlayStation (△ ○ × □) and Xbox (Y B A X) styles
- * - Full Dual-Stick / Racing (Blur + Gyro) / Fighting layouts
- * - Live EDIT MODE: drag any button or analog stick anywhere, resize (-/+),
- *   and switch ANY button between HOLD (normal) and TOGGLE (click ON / click OFF, e.g. R1 sprint!)
- * - Automatically persists custom positions, sizes, and Hold/Toggle modes per layout!
+ * v1.1.0 improvements:
+ * - True 8-way single-thumb D-Pad with diagonal rolling & center deadzone
+ * - Reference-counted multi-finger button ownership
+ * - Safe cutout insets & density-aware sizing
+ * - Zero per-frame RectF allocations in onDraw
+ * - Safe neutral reset on layout change, edit mode, pause, and ACTION_CANCEL
+ * - Rotation-aware calibrated gyro steering with lifecycle notifications
+ * - Sustained game rumble separated from local touch haptics
+ * - Bidirectional PS/Xbox style sync without overwriting user choice
  */
 public class GamepadView extends View {
 
     public interface ReportCallback {
         void onStateChanged(int buttons, int lt, int rt, short lx, short ly, short rx, short ry);
+        void onStyleToggled(int newStyle);
+        void onGyroStateChanged(boolean active);
+        void onReconnectRequested();
         void onExitRequested();
     }
 
     public static final int STYLE_PS = 0;
     public static final int STYLE_XBOX = 1;
 
-    public static final int LAYOUT_FULL = 0;     // FIFA / PES / GTA / DualStick
-    public static final int LAYOUT_RACING = 1;   // Blur / Forza (huge L2/R2 + Nitro + optional Gyro)
-    public static final int LAYOUT_FIGHTING = 2; // Tekken / MK (huge D-Pad + big face buttons)
+    public static final int LAYOUT_FULL = 0;
+    public static final int LAYOUT_RACING = 1;
+    public static final int LAYOUT_FIGHTING = 2;
 
-    // XUSB button bitmasks (exact match with ViGEmBus)
     private static final int BTN_DPAD_UP = 0x0001;
     private static final int BTN_DPAD_DOWN = 0x0002;
     private static final int BTN_DPAD_LEFT = 0x0004;
@@ -52,12 +60,11 @@ public class GamepadView extends View {
     private static final int BTN_L1 = 0x0100;
     private static final int BTN_R1 = 0x0200;
     private static final int BTN_GUIDE = 0x0400;
-    private static final int BTN_A = 0x1000; // Cross
-    private static final int BTN_B = 0x2000; // Circle
-    private static final int BTN_X = 0x4000; // Square
-    private static final int BTN_Y = 0x8000; // Triangle
+    private static final int BTN_A = 0x1000;
+    private static final int BTN_B = 0x2000;
+    private static final int BTN_X = 0x4000;
+    private static final int BTN_Y = 0x8000;
 
-    // Special virtual IDs
     private static final int SPECIAL_L2 = -1;
     private static final int SPECIAL_R2 = -2;
     private static final int SPECIAL_TOGGLE_STYLE = -10;
@@ -65,42 +72,45 @@ public class GamepadView extends View {
     private static final int SPECIAL_TOGGLE_GYRO = -12;
     private static final int SPECIAL_EXIT = -13;
     private static final int SPECIAL_EDIT_MODE = -14;
+    private static final int SPECIAL_GYRO_CAL = -15;
+    private static final int SPECIAL_RECONNECT = -16;
 
-    // Edit-mode toolbar buttons
     private static final int EDIT_DONE = -20;
     private static final int EDIT_RESET = -21;
     private static final int EDIT_SIZE_DOWN = -22;
     private static final int EDIT_SIZE_UP = -23;
     private static final int EDIT_TOGGLE_MODE = -24;
 
+    private static final long RUMBLE_SAFETY_TIMEOUT_MS = 4000L;
+
     private static class Control {
-        int id; // >0 = XUSB bit, -1/-2 = L2/R2, <=-10 = HUD/Edit
+        int id;
         boolean isCircle;
         float cx, cy, r;
-        float rw, rh; // for rect controls
+        float rw, rh;
         float scale = 1.0f;
         RectF rect;
         String psLabel;
         String xbLabel;
         int psColor;
         int xbColor;
-        boolean pressed;     // live physical press (Hold mode)
-        boolean toggleMode;  // true = click ON / click OFF (e.g. R1 sprint!)
-        boolean toggledOn;   // current latched state when toggleMode == true
+        boolean toggleMode;
 
         boolean isGameButton() {
             return id > 0 || id == SPECIAL_L2 || id == SPECIAL_R2;
         }
 
-        boolean isActiveOutput() {
-            return toggleMode ? toggledOn : pressed;
+        boolean isDpadButton() {
+            return id == BTN_DPAD_UP || id == BTN_DPAD_DOWN
+                    || id == BTN_DPAD_LEFT || id == BTN_DPAD_RIGHT;
         }
 
         void syncRect() {
             if (!isCircle) {
                 float hw = (rw * scale) / 2f;
                 float hh = (rh * scale) / 2f;
-                rect = new RectF(cx - hw, cy - hh, cx + hw, cy + hh);
+                if (rect == null) rect = new RectF(cx - hw, cy - hh, cx + hw, cy + hh);
+                else rect.set(cx - hw, cy - hh, cx + hw, cy + hh);
             }
         }
     }
@@ -110,7 +120,7 @@ public class GamepadView extends View {
         float baseX, baseY, baseRadius;
         float scale = 1.0f;
         float knobX, knobY;
-        float normX, normY; // -1..1
+        float normX, normY;
         int pointerId = -1;
         boolean active;
 
@@ -122,20 +132,33 @@ public class GamepadView extends View {
     private final ReportCallback callback;
     private final Vibrator vibrator;
     private final SharedPreferences layoutPrefs;
+    private final MultiTouchState touchState = new MultiTouchState();
+    private final MotionSteerLogic motionSteer = new MotionSteerLogic();
     private final List<Control> controls = new ArrayList<>();
     private final List<Control> editButtons = new ArrayList<>();
-    private final SparseArray<Control> pointerControls = new SparseArray<>();
     private final Stick leftStick = new Stick();
     private final Stick rightStick = new Stick();
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private final Runnable rumbleTimeoutTask = this::stopGameRumble;
 
     private int style = STYLE_PS;
     private int layoutMode = LAYOUT_FULL;
-    private int playerSlot = 1;
+    private int playerSlot = 0;
     private int pingMs = 0;
-    private boolean gyroEnabled = false;
-    private float gyroSteer = 0f;
+    private boolean inputStale = false;
+    private boolean connected = false;
+    private String statusText = "Connecting...";
+    private boolean showReconnectButton = false;
 
-    // Layout Edit Mode state
+    private boolean gyroEnabled = false;
+    private boolean gyroSupported = true;
+    private volatile boolean gameRumbleActive = false;
+
+    private float safeLeft = 0f, safeRight = 0f, safeTop = 0f, safeBottom = 0f;
+    private float dpadCenterX = 0f, dpadCenterY = 0f, dpadOuterRadius = 0f;
+    private final float density;
+
+    // Edit Mode state
     private boolean editMode = false;
     private Control selectedControl = null;
     private Stick selectedStick = null;
@@ -148,12 +171,14 @@ public class GamepadView extends View {
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint hudPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint badgePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final RectF tmpRect = new RectF();
 
     public GamepadView(Context ctx, int initialStyle, int initialLayout, ReportCallback cb) {
         super(ctx);
         this.style = initialStyle;
         this.layoutMode = initialLayout;
         this.callback = cb;
+        this.density = ctx.getResources().getDisplayMetrics().density;
         this.vibrator = (Vibrator) ctx.getSystemService(Context.VIBRATOR_SERVICE);
         this.layoutPrefs = ctx.getSharedPreferences("dualpad_custom_layout", Context.MODE_PRIVATE);
 
@@ -163,8 +188,8 @@ public class GamepadView extends View {
         strokePaint.setStyle(Paint.Style.STROKE);
         dashPaint.setStyle(Paint.Style.STROKE);
         dashPaint.setColor(0xFFFBBF24);
-        dashPaint.setStrokeWidth(4.5f);
-        dashPaint.setPathEffect(new DashPathEffect(new float[]{14f, 10f}, 0f));
+        dashPaint.setStrokeWidth(Math.max(2f, 2f * density));
+        dashPaint.setPathEffect(new DashPathEffect(new float[]{6f * density, 4f * density}, 0f));
 
         textPaint.setTextAlign(Paint.Align.CENTER);
         textPaint.setFakeBoldText(true);
@@ -174,9 +199,32 @@ public class GamepadView extends View {
         badgePaint.setFakeBoldText(true);
     }
 
-    public void setPlayerInfo(int slot, int rtt) {
+    @Override
+    public WindowInsets onApplyWindowInsets(WindowInsets insets) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            DisplayCutout cut = insets.getDisplayCutout();
+            if (cut != null) {
+                safeLeft = cut.getSafeInsetLeft();
+                safeRight = cut.getSafeInsetRight();
+                safeTop = cut.getSafeInsetTop();
+                safeBottom = cut.getSafeInsetBottom();
+                rebuildLayout(getWidth(), getHeight());
+                invalidate();
+            }
+        }
+        return super.onApplyWindowInsets(insets);
+    }
+
+    public void setConnectionStatus(boolean isConnected, int slot, int rtt, boolean stale, String text, boolean showReconnect) {
+        this.connected = isConnected;
         if (slot > 0) this.playerSlot = slot;
-        if (rtt > 0) this.pingMs = rtt;
+        if (rtt >= 0) this.pingMs = rtt;
+        this.inputStale = stale;
+        if (text != null) this.statusText = text;
+        this.showReconnectButton = showReconnect;
+        if (getWidth() > 0 && getHeight() > 0) {
+            updateReconnectVisibility();
+        }
         postInvalidate();
     }
 
@@ -187,29 +235,85 @@ public class GamepadView extends View {
         }
     }
 
-    public boolean isGyroEnabled() {
-        return gyroEnabled && !editMode;
+    public void setGyroSupported(boolean supported) {
+        this.gyroSupported = supported;
+        if (!supported && gyroEnabled) {
+            gyroEnabled = false;
+            motionSteer.reset();
+            notifyGyroState();
+        }
+        postInvalidate();
     }
 
-    public void setGyroSteer(float steer) {
-        this.gyroSteer = Math.max(-1f, Math.min(1f, steer));
-        if (isGyroEnabled() && !leftStick.active) {
+    public boolean shouldRunGyroSensor() {
+        return gyroEnabled && gyroSupported && layoutMode == LAYOUT_RACING && !editMode;
+    }
+
+    public void onAccelSample(float ax, float ay, int displayRotation) {
+        if (!shouldRunGyroSensor()) return;
+        boolean changed = motionSteer.update(ax, ay, displayRotation);
+        if (changed && !leftStick.active) {
             emitCurrentState();
             postInvalidate();
         }
     }
 
-    public void triggerHaptic(int durationMs, int amplitude) {
-        if (vibrator == null || !vibrator.hasVibrator()) return;
+    public void triggerTouchHaptic(int durationMs, int amplitude) {
+        // Keep local touch feedback separate from active sustained game rumble.
+        if (gameRumbleActive || vibrator == null || !vibrator.hasVibrator()) return;
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                int amp = Math.max(1, Math.min(255, amplitude));
-                vibrator.vibrate(VibrationEffect.createOneShot(durationMs, amp));
+                vibrator.vibrate(VibrationEffect.createOneShot(durationMs, Math.max(1, Math.min(255, amplitude))));
             } else {
                 vibrator.vibrate(durationMs);
             }
         } catch (Exception ignored) {
         }
+    }
+
+    public void updateGameRumble(int largeMotor, int smallMotor) {
+        int strength = Math.max(largeMotor, smallMotor);
+        uiHandler.removeCallbacks(rumbleTimeoutTask);
+        if (strength <= 5) {
+            stopGameRumble();
+            return;
+        }
+        if (vibrator == null || !vibrator.hasVibrator()) return;
+        gameRumbleActive = true;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                int amp = Math.max(1, Math.min(255, strength));
+                long[] timings = new long[]{0, 200, 10};
+                int[] amps = new int[]{0, amp, amp};
+                vibrator.vibrate(VibrationEffect.createWaveform(timings, amps, 1));
+            } else {
+                vibrator.vibrate(new long[]{0, 250}, 0);
+            }
+            uiHandler.postDelayed(rumbleTimeoutTask, RUMBLE_SAFETY_TIMEOUT_MS);
+        } catch (Exception ignored) {
+            gameRumbleActive = false;
+        }
+    }
+
+    public void stopGameRumble() {
+        uiHandler.removeCallbacks(rumbleTimeoutTask);
+        if (gameRumbleActive || vibrator != null) {
+            gameRumbleActive = false;
+            try {
+                if (vibrator != null) vibrator.cancel();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    public void resetAllInputsAndNotify() {
+        resetStick(leftStick);
+        resetStick(rightStick);
+        touchState.resetAll();
+        motionSteer.reset();
+        stopGameRumble();
+        emitCurrentState();
+        invalidate();
     }
 
     @Override
@@ -226,59 +330,67 @@ public class GamepadView extends View {
         if (w <= 0 || h <= 0) return;
         controls.clear();
         editButtons.clear();
-        pointerControls.clear();
-        leftStick.pointerId = -1;
-        rightStick.pointerId = -1;
+        resetStick(leftStick);
+        resetStick(rightStick);
+        touchState.resetHoldsAndDpad();
         selectedControl = null;
         selectedStick = null;
 
-        float u = Math.min(w, h);
+        float sx = safeLeft;
+        float sy = safeTop;
+        float sw = Math.max(1f, w - safeLeft - safeRight);
+        float sh = Math.max(1f, h - safeTop - safeBottom);
+        float u = Math.min(sw, sh);
 
-        // Normal top HUD bar
-        float hudY = h * 0.07f;
-        float hudH = u * 0.095f;
-        addRect(controls, SPECIAL_EXIT, w * 0.305f, hudY, w * 0.068f, hudH, "✕", "✕", 0xFF334155, 0xFF334155);
-        addRect(controls, SPECIAL_TOGGLE_STYLE, w * 0.395f, hudY, w * 0.095f, hudH, "PS △○", "XB AB", 0xFF1E3A5F, 0xFF14532D);
+        // Top HUD bar inside safe bounds
+        float hudY = sy + sh * 0.075f;
+        float hudH = Math.max(32f * density, u * 0.095f);
+        addRect(controls, SPECIAL_EXIT, sx + sw * 0.28f, hudY, sw * 0.068f, hudH, "✕", "✕", 0xFF334155, 0xFF334155);
+        addRect(controls, SPECIAL_TOGGLE_STYLE, sx + sw * 0.375f, hudY, sw * 0.098f, hudH, "PS △○", "XB AB", 0xFF1E3A5F, 0xFF14532D);
         String layLbl = layoutMode == LAYOUT_RACING ? "RACING" : layoutMode == LAYOUT_FIGHTING ? "FIGHT" : "DUAL";
-        addRect(controls, SPECIAL_CYCLE_LAYOUT, w * 0.50f, hudY, w * 0.095f, hudH, layLbl, layLbl, 0xFF312E81, 0xFF312E81);
-        addRect(controls, SPECIAL_EDIT_MODE, w * 0.605f, hudY, w * 0.095f, hudH, "✎ EDIT", "✎ EDIT", 0xFF854D0E, 0xFF854D0E);
+        addRect(controls, SPECIAL_CYCLE_LAYOUT, sx + sw * 0.485f, hudY, sw * 0.098f, hudH, layLbl, layLbl, 0xFF312E81, 0xFF312E81);
+        addRect(controls, SPECIAL_EDIT_MODE, sx + sw * 0.595f, hudY, sw * 0.098f, hudH, "EDIT", "EDIT", 0xFF854D0E, 0xFF854D0E);
         if (layoutMode == LAYOUT_RACING) {
-            addRect(controls, SPECIAL_TOGGLE_GYRO, w * 0.70f, hudY, w * 0.082f, hudH, "GYRO", "GYRO", 0xFF7C2D12, 0xFF7C2D12);
+            addRect(controls, SPECIAL_TOGGLE_GYRO, sx + sw * 0.695f, hudY, sw * 0.082f, hudH, "GYRO", "GYRO", 0xFF7C2D12, 0xFF7C2D12);
+            if (gyroEnabled) {
+                addRect(controls, SPECIAL_GYRO_CAL, sx + sw * 0.78f, hudY, sw * 0.072f, hudH, "CAL", "CAL", 0xFF0F766E, 0xFF0F766E);
+            }
         }
+        updateReconnectVisibility();
 
-        // Edit Mode Floating Toolbar (only visible when editMode == true)
-        float ebY = h * 0.085f;
-        float ebH = u * 0.11f;
-        addRect(editButtons, EDIT_DONE, w * 0.13f, ebY, w * 0.14f, ebH, "✓ DONE", "✓ DONE", 0xFF16A34A, 0xFF16A34A);
-        addRect(editButtons, EDIT_SIZE_DOWN, w * 0.31f, ebY, w * 0.085f, ebH, "Size −", "Size −", 0xFF1E293B, 0xFF1E293B);
-        addRect(editButtons, EDIT_SIZE_UP, w * 0.41f, ebY, w * 0.085f, ebH, "Size +", "Size +", 0xFF1E293B, 0xFF1E293B);
-        addRect(editButtons, EDIT_TOGGLE_MODE, w * 0.60f, ebY, w * 0.24f, ebH, "Mode: HOLD", "Mode: HOLD", 0xFF0369A1, 0xFF0369A1);
-        addRect(editButtons, EDIT_RESET, w * 0.86f, ebY, w * 0.14f, ebH, "↺ RESET", "↺ RESET", 0xFF991B1B, 0xFF991B1B);
+        // Edit Mode Toolbar
+        float ebY = sy + sh * 0.085f;
+        float ebH = Math.max(34f * density, u * 0.105f);
+        addRect(editButtons, EDIT_DONE, sx + sw * 0.13f, ebY, sw * 0.14f, ebH, "DONE", "DONE", 0xFF16A34A, 0xFF16A34A);
+        addRect(editButtons, EDIT_SIZE_DOWN, sx + sw * 0.31f, ebY, sw * 0.088f, ebH, "Size −", "Size −", 0xFF1E293B, 0xFF1E293B);
+        addRect(editButtons, EDIT_SIZE_UP, sx + sw * 0.41f, ebY, sw * 0.088f, ebH, "Size +", "Size +", 0xFF1E293B, 0xFF1E293B);
+        addRect(editButtons, EDIT_TOGGLE_MODE, sx + sw * 0.60f, ebY, sw * 0.24f, ebH, "Mode: HOLD", "Mode: HOLD", 0xFF0369A1, 0xFF0369A1);
+        addRect(editButtons, EDIT_RESET, sx + sw * 0.86f, ebY, sw * 0.14f, ebH, "RESET", "RESET", 0xFF991B1B, 0xFF991B1B);
 
         // Shoulder & Trigger Buttons
         if (layoutMode == LAYOUT_RACING) {
-            addRect(controls, SPECIAL_L2, w * 0.10f, h * 0.16f, w * 0.16f, u * 0.18f, "L2 BRAKE", "LT BRAKE", 0xFFDC2626, 0xFFDC2626);
-            addRect(controls, SPECIAL_R2, w * 0.90f, h * 0.16f, w * 0.16f, u * 0.18f, "R2 GAS", "RT GAS", 0xFF16A34A, 0xFF16A34A);
-            addRect(controls, BTN_L1, w * 0.22f, h * 0.15f, w * 0.082f, u * 0.115f, "L1", "LB", 0xFF334155, 0xFF334155);
-            addRect(controls, BTN_R1, w * 0.78f, h * 0.15f, w * 0.082f, u * 0.115f, "R1", "RB", 0xFF334155, 0xFF334155);
+            addRect(controls, SPECIAL_L2, sx + sw * 0.10f, sy + sh * 0.18f, sw * 0.16f, u * 0.18f, "L2 BRAKE", "LT BRAKE", 0xFFDC2626, 0xFFDC2626);
+            addRect(controls, SPECIAL_R2, sx + sw * 0.90f, sy + sh * 0.18f, sw * 0.16f, u * 0.18f, "R2 GAS", "RT GAS", 0xFF16A34A, 0xFF16A34A);
+            addRect(controls, BTN_L1, sx + sw * 0.22f, sy + sh * 0.16f, sw * 0.082f, u * 0.115f, "L1", "LB", 0xFF334155, 0xFF334155);
+            addRect(controls, BTN_R1, sx + sw * 0.78f, sy + sh * 0.16f, sw * 0.082f, u * 0.115f, "R1", "RB", 0xFF334155, 0xFF334155);
         } else {
-            addRect(controls, SPECIAL_L2, w * 0.085f, h * 0.11f, w * 0.125f, u * 0.13f, "L2", "LT", 0xFF1E293B, 0xFF1E293B);
-            addRect(controls, BTN_L1, w * 0.205f, h * 0.11f, w * 0.10f, u * 0.12f, "L1", "LB", 0xFF334155, 0xFF334155);
-            addRect(controls, BTN_R1, w * 0.795f, h * 0.11f, w * 0.10f, u * 0.12f, "R1", "RB", 0xFF334155, 0xFF334155);
-            addRect(controls, SPECIAL_R2, w * 0.915f, h * 0.11f, w * 0.125f, u * 0.13f, "R2", "RT", 0xFF1E293B, 0xFF1E293B);
+            addRect(controls, SPECIAL_L2, sx + sw * 0.085f, sy + sh * 0.12f, sw * 0.125f, u * 0.13f, "L2", "LT", 0xFF1E293B, 0xFF1E293B);
+            addRect(controls, BTN_L1, sx + sw * 0.205f, sy + sh * 0.12f, sw * 0.10f, u * 0.12f, "L1", "LB", 0xFF334155, 0xFF334155);
+            addRect(controls, BTN_R1, sx + sw * 0.795f, sy + sh * 0.12f, sw * 0.10f, u * 0.12f, "R1", "RB", 0xFF334155, 0xFF334155);
+            addRect(controls, SPECIAL_R2, sx + sw * 0.915f, sy + sh * 0.12f, sw * 0.125f, u * 0.13f, "R2", "RT", 0xFF1E293B, 0xFF1E293B);
         }
 
         // Center Select / Home / Start
-        float midY = h * 0.87f;
-        addRect(controls, BTN_BACK, w * 0.42f, midY, w * 0.085f, u * 0.10f, "SHARE", "BACK", 0xFF1E293B, 0xFF1E293B);
-        addCircle(controls, BTN_GUIDE, w * 0.50f, midY, u * 0.062f, "HOME", "X", 0xFF0EA5E9, 0xFF22C55E);
-        addRect(controls, BTN_START, w * 0.58f, midY, w * 0.085f, u * 0.10f, "OPT", "START", 0xFF1E293B, 0xFF1E293B);
+        float midY = sy + sh * 0.87f;
+        addRect(controls, BTN_BACK, sx + sw * 0.41f, midY, sw * 0.085f, u * 0.10f, "SHARE", "BACK", 0xFF1E293B, 0xFF1E293B);
+        addCircle(controls, BTN_GUIDE, sx + sw * 0.50f, midY, u * 0.062f, "HOME", "X", 0xFF0EA5E9, 0xFF22C55E);
+        addRect(controls, BTN_START, sx + sw * 0.59f, midY, sw * 0.085f, u * 0.10f, "OPT", "START", 0xFF1E293B, 0xFF1E293B);
 
         // Left Side: Sticks & D-Pad
         leftStick.scale = 1.0f;
         rightStick.scale = 1.0f;
         if (layoutMode == LAYOUT_FIGHTING) {
-            float dcx = w * 0.18f, dcy = h * 0.56f, dstep = u * 0.165f, dr = u * 0.11f;
+            float dcx = sx + sw * 0.19f, dcy = sy + sh * 0.56f, dstep = u * 0.165f, dr = u * 0.11f;
             addCircle(controls, BTN_DPAD_UP, dcx, dcy - dstep, dr, "▲", "▲", 0xFF334155, 0xFF334155);
             addCircle(controls, BTN_DPAD_DOWN, dcx, dcy + dstep, dr, "▼", "▼", 0xFF334155, 0xFF334155);
             addCircle(controls, BTN_DPAD_LEFT, dcx - dstep, dcy, dr, "◀", "◀", 0xFF334155, 0xFF334155);
@@ -286,32 +398,32 @@ public class GamepadView extends View {
             leftStick.baseRadius = 0;
             rightStick.baseRadius = 0;
         } else if (layoutMode == LAYOUT_RACING) {
-            leftStick.baseX = w * 0.19f;
-            leftStick.baseY = h * 0.62f;
+            leftStick.baseX = sx + sw * 0.20f;
+            leftStick.baseY = sy + sh * 0.62f;
             leftStick.baseRadius = u * 0.24f;
             rightStick.baseRadius = 0;
         } else {
-            leftStick.baseX = w * 0.145f;
-            leftStick.baseY = h * 0.45f;
+            leftStick.baseX = sx + sw * 0.15f;
+            leftStick.baseY = sy + sh * 0.46f;
             leftStick.baseRadius = u * 0.175f;
 
-            float dcx = w * 0.28f, dcy = h * 0.74f, dstep = u * 0.105f, dr = u * 0.068f;
+            float dcx = sx + sw * 0.29f, dcy = sy + sh * 0.74f, dstep = u * 0.105f, dr = u * 0.068f;
             addCircle(controls, BTN_DPAD_UP, dcx, dcy - dstep, dr, "▲", "▲", 0xFF1E293B, 0xFF1E293B);
             addCircle(controls, BTN_DPAD_DOWN, dcx, dcy + dstep, dr, "▼", "▼", 0xFF1E293B, 0xFF1E293B);
             addCircle(controls, BTN_DPAD_LEFT, dcx - dstep, dcy, dr, "◀", "◀", 0xFF1E293B, 0xFF1E293B);
             addCircle(controls, BTN_DPAD_RIGHT, dcx + dstep, dcy, dr, "▶", "▶", 0xFF1E293B, 0xFF1E293B);
 
-            rightStick.baseX = w * 0.71f;
-            rightStick.baseY = h * 0.74f;
+            rightStick.baseX = sx + sw * 0.70f;
+            rightStick.baseY = sy + sh * 0.74f;
             rightStick.baseRadius = u * 0.145f;
 
-            addCircle(controls, BTN_L3, w * 0.075f, h * 0.80f, u * 0.058f, "L3", "LS", 0xFF1E293B, 0xFF1E293B);
-            addCircle(controls, BTN_R3, w * 0.925f, h * 0.80f, u * 0.058f, "R3", "RS", 0xFF1E293B, 0xFF1E293B);
+            addCircle(controls, BTN_L3, sx + sw * 0.08f, sy + sh * 0.80f, u * 0.058f, "L3", "LS", 0xFF1E293B, 0xFF1E293B);
+            addCircle(controls, BTN_R3, sx + sw * 0.92f, sy + sh * 0.80f, u * 0.058f, "R3", "RS", 0xFF1E293B, 0xFF1E293B);
         }
 
         // Right Side: Face Buttons
-        float fcx = layoutMode == LAYOUT_FULL ? w * 0.855f : w * 0.81f;
-        float fcy = layoutMode == LAYOUT_FULL ? h * 0.44f : h * 0.58f;
+        float fcx = layoutMode == LAYOUT_FULL ? sx + sw * 0.85f : sx + sw * 0.80f;
+        float fcy = layoutMode == LAYOUT_FULL ? sy + sh * 0.44f : sy + sh * 0.58f;
         float fstep = layoutMode == LAYOUT_FULL ? u * 0.145f : u * 0.165f;
         float fr = layoutMode == LAYOUT_FULL ? u * 0.095f : u * 0.11f;
 
@@ -320,12 +432,52 @@ public class GamepadView extends View {
         addCircle(controls, BTN_A, fcx, fcy + fstep, fr, "×", "A", 0xFF3B82F6, 0xFF22C55E);
         addCircle(controls, BTN_X, fcx - fstep, fcy, fr, "□", "X", 0xFFEC4899, 0xFF3B82F6);
 
-        // Apply saved custom positions, sizes, and Hold/Toggle modes!
         loadCustomizations(w, h);
+        recomputeDpadZone();
         leftStick.knobX = leftStick.baseX;
         leftStick.knobY = leftStick.baseY;
         rightStick.knobX = rightStick.baseX;
         rightStick.knobY = rightStick.baseY;
+    }
+
+    private void updateReconnectVisibility() {
+        Control existing = null;
+        for (Control c : controls) {
+            if (c.id == SPECIAL_RECONNECT) { existing = c; break; }
+        }
+        if (showReconnectButton && existing == null) {
+            float w = getWidth(), h = getHeight();
+            addRect(controls, SPECIAL_RECONNECT, w * 0.50f, h * 0.30f, w * 0.24f, Math.max(40f * density, h * 0.11f),
+                    "RECONNECT", "RECONNECT", 0xFF0EA5E9, 0xFF0EA5E9);
+        } else if (!showReconnectButton && existing != null) {
+            controls.remove(existing);
+        }
+    }
+
+    private void recomputeDpadZone() {
+        float sumX = 0f, sumY = 0f;
+        int count = 0;
+        for (Control c : controls) {
+            if (c.isDpadButton()) {
+                sumX += c.cx;
+                sumY += c.cy;
+                count++;
+            }
+        }
+        if (count != 4) {
+            dpadOuterRadius = 0f;
+            return;
+        }
+        dpadCenterX = sumX / 4f;
+        dpadCenterY = sumY / 4f;
+        float maxReach = 0f;
+        for (Control c : controls) {
+            if (c.isDpadButton()) {
+                float d = (float) Math.hypot(c.cx - dpadCenterX, c.cy - dpadCenterY) + c.r * c.scale * 1.15f;
+                if (d > maxReach) maxReach = d;
+            }
+        }
+        dpadOuterRadius = maxReach;
     }
 
     private void loadCustomizations(int w, int h) {
@@ -334,10 +486,10 @@ public class GamepadView extends View {
             if (!c.isGameButton()) continue;
             String k = p + "c_" + c.id;
             if (layoutPrefs.contains(k + "_x")) {
-                c.cx = layoutPrefs.getFloat(k + "_x", c.cx / w) * w;
-                c.cy = layoutPrefs.getFloat(k + "_y", c.cy / h) * h;
+                c.cx = clampCoord(layoutPrefs.getFloat(k + "_x", c.cx / w) * w, w, true);
+                c.cy = clampCoord(layoutPrefs.getFloat(k + "_y", c.cy / h) * h, h, false);
             }
-            c.scale = layoutPrefs.getFloat(k + "_s", 1.0f);
+            c.scale = Math.max(0.6f, Math.min(1.85f, layoutPrefs.getFloat(k + "_s", 1.0f)));
             c.toggleMode = layoutPrefs.getBoolean(k + "_t", false);
             c.syncRect();
         }
@@ -345,14 +497,21 @@ public class GamepadView extends View {
         loadStickCustom(rightStick, w, h);
     }
 
+    private float clampCoord(float val, int dim, boolean isX) {
+        float min = isX ? safeLeft + 18f * density : safeTop + 18f * density;
+        float max = isX ? dim - safeRight - 18f * density : dim - safeBottom - 18f * density;
+        if (max <= min) return dim * 0.5f;
+        return Math.max(min, Math.min(max, val));
+    }
+
     private void loadStickCustom(Stick s, int w, int h) {
         if (s.baseRadius <= 0) return;
         String k = prefPrefix() + s.key;
         if (layoutPrefs.contains(k + "_x")) {
-            s.baseX = layoutPrefs.getFloat(k + "_x", s.baseX / w) * w;
-            s.baseY = layoutPrefs.getFloat(k + "_y", s.baseY / h) * h;
+            s.baseX = clampCoord(layoutPrefs.getFloat(k + "_x", s.baseX / w) * w, w, true);
+            s.baseY = clampCoord(layoutPrefs.getFloat(k + "_y", s.baseY / h) * h, h, false);
         }
-        s.scale = layoutPrefs.getFloat(k + "_s", 1.0f);
+        s.scale = Math.max(0.65f, Math.min(1.65f, layoutPrefs.getFloat(k + "_s", 1.0f)));
     }
 
     private void saveCustomizations() {
@@ -389,6 +548,7 @@ public class GamepadView extends View {
         }
         ed.apply();
         rebuildLayout(getWidth(), getHeight());
+        emitCurrentState();
         invalidate();
     }
 
@@ -422,21 +582,30 @@ public class GamepadView extends View {
         list.add(c);
     }
 
-    private Control hitControlList(List<Control> list, float x, float y, boolean gameOnly) {
+    private Control hitControlList(List<Control> list, float x, float y, boolean gameOnly, boolean excludeDpad) {
         for (int i = list.size() - 1; i >= 0; i--) {
             Control c = list.get(i);
             if (gameOnly && !c.isGameButton()) continue;
+            if (excludeDpad && c.isDpadButton()) continue;
             if (c.isCircle) {
                 float rad = c.r * c.scale * 1.15f;
                 float dx = x - c.cx, dy = y - c.cy;
                 if (dx * dx + dy * dy <= rad * rad) return c;
             } else if (c.rect != null) {
-                if (x >= c.rect.left - 8 && x <= c.rect.right + 8 && y >= c.rect.top - 8 && y <= c.rect.bottom + 8) {
+                float pad = 4f * density;
+                if (x >= c.rect.left - pad && x <= c.rect.right + pad
+                        && y >= c.rect.top - pad && y <= c.rect.bottom + pad) {
                     return c;
                 }
             }
         }
         return null;
+    }
+
+    private boolean hitDpadZone(float x, float y) {
+        if (dpadOuterRadius <= 0f) return false;
+        float dx = x - dpadCenterX, dy = y - dpadCenterY;
+        return dx * dx + dy * dy <= dpadOuterRadius * dpadOuterRadius;
     }
 
     private boolean hitStick(Stick s, float x, float y) {
@@ -504,20 +673,28 @@ public class GamepadView extends View {
                     return true;
                 }
 
-                Control c = hitControlList(controls, x, y, false);
+                // Unified 8-way single-thumb D-Pad zone (supports diagonals & smooth rolling)
+                if (hitDpadZone(x, y)) {
+                    int mask = DpadLogic.computeMask(x - dpadCenterX, y - dpadCenterY, dpadOuterRadius);
+                    touchState.setPointerDpadMask(pid, mask);
+                    if (mask != 0) triggerTouchHaptic(14, 75);
+                    emitCurrentState();
+                    invalidate();
+                    return true;
+                }
+
+                Control c = hitControlList(controls, x, y, false, true);
                 if (c != null) {
                     if (c.id <= -10) {
                         handleHudAction(c.id);
                         return true;
                     }
                     if (c.toggleMode) {
-                        // Click once -> ON, click again -> OFF!
-                        c.toggledOn = !c.toggledOn;
-                        triggerHaptic(c.toggledOn ? 28 : 16, c.toggledOn ? 160 : 80);
+                        boolean on = touchState.toggle(c.id);
+                        triggerTouchHaptic(on ? 26 : 16, on ? 150 : 75);
                     } else {
-                        c.pressed = true;
-                        pointerControls.put(pid, c);
-                        triggerHaptic(18, 95);
+                        touchState.pointerDownHold(pid, c.id);
+                        triggerTouchHaptic(16, 85);
                     }
                     emitCurrentState();
                     invalidate();
@@ -537,17 +714,15 @@ public class GamepadView extends View {
                     } else if (id == rightStick.pointerId) {
                         updateStick(rightStick, x, y);
                         changed = true;
+                    } else if (touchState.hasDpadPointer(id)) {
+                        int mask = DpadLogic.computeMask(x - dpadCenterX, y - dpadCenterY, dpadOuterRadius);
+                        if (touchState.setPointerDpadMask(id, mask)) {
+                            changed = true;
+                        }
                     } else {
-                        Control prev = pointerControls.get(id);
-                        Control now = hitControlList(controls, x, y, true);
-                        if (prev != now && (now == null || !now.toggleMode)) {
-                            if (prev != null) prev.pressed = false;
-                            if (now != null) {
-                                now.pressed = true;
-                                pointerControls.put(id, now);
-                            } else {
-                                pointerControls.remove(id);
-                            }
+                        Control now = hitControlList(controls, x, y, true, true);
+                        Integer newId = (now != null && !now.toggleMode) ? now.id : null;
+                        if (touchState.pointerMoveHold(id, newId)) {
                             changed = true;
                         }
                     }
@@ -563,21 +738,25 @@ public class GamepadView extends View {
             case MotionEvent.ACTION_POINTER_UP:
             case MotionEvent.ACTION_CANCEL: {
                 if (action == MotionEvent.ACTION_CANCEL) {
-                    resetStick(leftStick);
-                    resetStick(rightStick);
-                    for (Control c : controls) c.pressed = false;
-                    pointerControls.clear();
-                } else {
-                    if (pid == leftStick.pointerId) resetStick(leftStick);
-                    if (pid == rightStick.pointerId) resetStick(rightStick);
-                    Control c = pointerControls.get(pid);
-                    if (c != null) {
-                        c.pressed = false;
-                        pointerControls.remove(pid);
-                    }
+                    resetAllInputsAndNotify();
+                    return true;
                 }
-                emitCurrentState();
-                invalidate();
+                boolean changed = false;
+                if (pid == leftStick.pointerId) {
+                    resetStick(leftStick);
+                    changed = true;
+                }
+                if (pid == rightStick.pointerId) {
+                    resetStick(rightStick);
+                    changed = true;
+                }
+                if (touchState.releasePointer(pid)) {
+                    changed = true;
+                }
+                if (changed) {
+                    emitCurrentState();
+                    invalidate();
+                }
                 return true;
             }
         }
@@ -590,15 +769,16 @@ public class GamepadView extends View {
         float y = ev.getY();
 
         if (action == MotionEvent.ACTION_DOWN) {
-            // Check edit toolbar buttons first
-            Control tb = hitControlList(editButtons, x, y, false);
+            Control tb = hitControlList(editButtons, x, y, false, false);
             if (tb != null) {
-                triggerHaptic(20, 110);
+                triggerTouchHaptic(18, 95);
                 if (tb.id == EDIT_DONE) {
                     saveCustomizations();
+                    recomputeDpadZone();
                     editMode = false;
                     selectedControl = null;
                     selectedStick = null;
+                    notifyGyroState();
                     invalidate();
                 } else if (tb.id == EDIT_RESET) {
                     resetCurrentCustomizations();
@@ -608,21 +788,22 @@ public class GamepadView extends View {
                     adjustSelectedScale(0.12f);
                 } else if (tb.id == EDIT_TOGGLE_MODE && selectedControl != null) {
                     selectedControl.toggleMode = !selectedControl.toggleMode;
-                    selectedControl.toggledOn = false;
+                    if (touchState.isToggledOn(selectedControl.id)) {
+                        touchState.toggle(selectedControl.id);
+                    }
                     invalidate();
                 }
                 return true;
             }
 
-            // Select & start dragging a button or analog stick
-            Control hit = hitControlList(controls, x, y, true);
+            Control hit = hitControlList(controls, x, y, true, false);
             if (hit != null) {
                 selectedControl = hit;
                 selectedStick = null;
                 draggingInEdit = true;
                 dragOffsetX = hit.cx - x;
                 dragOffsetY = hit.cy - y;
-                triggerHaptic(14, 70);
+                triggerTouchHaptic(14, 70);
                 invalidate();
                 return true;
             }
@@ -632,7 +813,7 @@ public class GamepadView extends View {
                 draggingInEdit = true;
                 dragOffsetX = leftStick.baseX - x;
                 dragOffsetY = leftStick.baseY - y;
-                triggerHaptic(14, 70);
+                triggerTouchHaptic(14, 70);
                 invalidate();
                 return true;
             }
@@ -642,7 +823,7 @@ public class GamepadView extends View {
                 draggingInEdit = true;
                 dragOffsetX = rightStick.baseX - x;
                 dragOffsetY = rightStick.baseY - y;
-                triggerHaptic(14, 70);
+                triggerTouchHaptic(14, 70);
                 invalidate();
                 return true;
             }
@@ -650,13 +831,14 @@ public class GamepadView extends View {
         }
 
         if (action == MotionEvent.ACTION_MOVE && draggingInEdit) {
-            float margin = 36f;
-            float nx = Math.max(margin, Math.min(getWidth() - margin, x + dragOffsetX));
-            float ny = Math.max(getHeight() * 0.16f, Math.min(getHeight() - margin, y + dragOffsetY));
+            float margin = 20f * density;
+            float nx = Math.max(safeLeft + margin, Math.min(getWidth() - safeRight - margin, x + dragOffsetX));
+            float ny = Math.max(safeTop + getHeight() * 0.17f, Math.min(getHeight() - safeBottom - margin, y + dragOffsetY));
             if (selectedControl != null) {
                 selectedControl.cx = nx;
                 selectedControl.cy = ny;
                 selectedControl.syncRect();
+                if (selectedControl.isDpadButton()) recomputeDpadZone();
                 invalidate();
             } else if (selectedStick != null) {
                 selectedStick.baseX = nx;
@@ -678,6 +860,7 @@ public class GamepadView extends View {
         if (selectedControl != null) {
             selectedControl.scale = Math.max(0.6f, Math.min(1.85f, selectedControl.scale + delta));
             selectedControl.syncRect();
+            if (selectedControl.isDpadButton()) recomputeDpadZone();
             invalidate();
         } else if (selectedStick != null) {
             selectedStick.scale = Math.max(0.65f, Math.min(1.65f, selectedStick.scale + delta));
@@ -685,28 +868,27 @@ public class GamepadView extends View {
         }
     }
 
+    private void notifyGyroState() {
+        if (callback != null) callback.onGyroStateChanged(shouldRunGyroSensor());
+    }
+
     private void handleHudAction(int id) {
-        triggerHaptic(22, 120);
+        triggerTouchHaptic(20, 100);
         if (id == SPECIAL_TOGGLE_STYLE) {
             style = (style == STYLE_PS) ? STYLE_XBOX : STYLE_PS;
+            if (callback != null) callback.onStyleToggled(style);
             invalidate();
         } else if (id == SPECIAL_CYCLE_LAYOUT) {
+            resetAllInputsAndNotify();
             layoutMode = (layoutMode + 1) % 3;
             rebuildLayout(getWidth(), getHeight());
+            notifyGyroState();
             emitCurrentState();
             invalidate();
         } else if (id == SPECIAL_EDIT_MODE) {
-            // Release all live inputs safely while editing layout
-            resetStick(leftStick);
-            resetStick(rightStick);
-            for (Control c : controls) {
-                c.pressed = false;
-                c.toggledOn = false;
-            }
-            pointerControls.clear();
-            emitCurrentState();
+            resetAllInputsAndNotify();
             editMode = true;
-            // Pre-select R1 so user immediately sees the Hold/Toggle button!
+            notifyGyroState();
             for (Control c : controls) {
                 if (c.id == BTN_R1) {
                     selectedControl = c;
@@ -715,25 +897,38 @@ public class GamepadView extends View {
             }
             invalidate();
         } else if (id == SPECIAL_TOGGLE_GYRO) {
+            if (!gyroSupported) return;
             gyroEnabled = !gyroEnabled;
+            motionSteer.reset();
+            rebuildLayout(getWidth(), getHeight());
+            notifyGyroState();
+            emitCurrentState();
             invalidate();
+        } else if (id == SPECIAL_GYRO_CAL) {
+            motionSteer.calibrateToCurrent();
+            emitCurrentState();
+            invalidate();
+        } else if (id == SPECIAL_RECONNECT && callback != null) {
+            callback.onReconnectRequested();
         } else if (id == SPECIAL_EXIT && callback != null) {
+            resetAllInputsAndNotify();
             callback.onExitRequested();
         }
     }
 
     public void emitCurrentState() {
-        int buttons = 0;
+        int buttons = touchState.combinedDpadMask();
         int lt = 0;
         int rt = 0;
         for (Control c : controls) {
-            if (!c.isActiveOutput()) continue;
+            if (!c.isGameButton() || c.isDpadButton()) continue;
+            if (!touchState.isActive(c.id, c.toggleMode)) continue;
             if (c.id > 0) buttons |= c.id;
             else if (c.id == SPECIAL_L2) lt = 255;
             else if (c.id == SPECIAL_R2) rt = 255;
         }
 
-        float lxF = (isGyroEnabled() && !leftStick.active) ? gyroSteer : leftStick.normX;
+        float lxF = (shouldRunGyroSensor() && !leftStick.active) ? motionSteer.getSteer() : leftStick.normX;
         float lyF = leftStick.normY;
         short lx = (short) Math.max(-32767, Math.min(32767, Math.round(lxF * 32767f)));
         short ly = (short) Math.max(-32767, Math.min(32767, Math.round(lyF * 32767f)));
@@ -752,31 +947,39 @@ public class GamepadView extends View {
 
         canvas.drawColor(editMode ? 0xFF0B1120 : 0xFF070B14);
 
-        // Status line
-        hudPaint.setColor(editMode ? 0xFFFBBF24 : accent);
-        hudPaint.setTextSize(Math.min(w, h) * 0.036f);
+        hudPaint.setTextSize(Math.min(w, h) * 0.034f);
         if (editMode) {
+            hudPaint.setColor(0xFFFBBF24);
             String selName = selectedControl != null
                     ? (style == STYLE_PS ? selectedControl.psLabel : selectedControl.xbLabel)
                     : (selectedStick != null ? (selectedStick == leftStick ? "Left Stick" : "Right Stick") : "Tap any button");
-            canvas.drawText("EDIT MODE · Drag to move · Selected: " + selName, w * 0.5f, h * 0.21f, hudPaint);
+            canvas.drawText("EDIT MODE · Drag to move · Selected: " + selName, w * 0.5f, safeTop + h * 0.21f, hudPaint);
         } else {
-            String status = "PLAYER " + playerSlot + "  ·  " + (pingMs > 0 ? pingMs + " ms" : "LIVE")
-                    + (gyroEnabled ? "  ·  GYRO ON" : "");
-            canvas.drawText(status, w * 0.5f, h * 0.18f, hudPaint);
+            int col = !connected ? 0xFFF59E0B : (inputStale ? 0xFFFBBF24 : accent);
+            hudPaint.setColor(col);
+            String label;
+            if (connected) {
+                label = "PLAYER " + playerSlot + " · " + (pingMs > 0 ? pingMs + " ms" : "CONNECTED")
+                        + (inputStale ? " · STALE" : "")
+                        + (shouldRunGyroSensor() ? " · GYRO" : "");
+            } else {
+                label = statusText;
+            }
+            canvas.drawText(label, w * 0.5f, safeTop + h * 0.19f, hudPaint);
         }
 
-        // Draw Sticks
         drawStick(canvas, leftStick, accent, "L", editMode && selectedStick == leftStick);
         drawStick(canvas, rightStick, accent, "R", editMode && selectedStick == rightStick);
 
-        // Draw Game + HUD Buttons
+        int dpadMask = touchState.combinedDpadMask();
         for (Control c : controls) {
             if (editMode && !c.isGameButton()) continue;
-            drawControl(canvas, c, accent, editMode && selectedControl == c);
+            boolean active = c.isDpadButton()
+                    ? (dpadMask & c.id) != 0
+                    : touchState.isActive(c.id, c.toggleMode);
+            drawControl(canvas, c, accent, editMode && selectedControl == c, active);
         }
 
-        // Draw Edit Toolbar on top when in Edit Mode
         if (editMode) {
             for (Control eb : editButtons) {
                 if (eb.id == EDIT_TOGGLE_MODE) {
@@ -793,40 +996,40 @@ public class GamepadView extends View {
                         eb.xbColor = 0xFF334155;
                     }
                 }
-                drawControl(canvas, eb, 0xFFFBBF24, false);
+                drawControl(canvas, eb, 0xFFFBBF24, false, false);
             }
         }
     }
 
-    private void drawControl(Canvas canvas, Control c, int accent, boolean isSelected) {
+    private void drawControl(Canvas canvas, Control c, int accent, boolean isSelected, boolean active) {
         int baseCol = (style == STYLE_PS) ? c.psColor : c.xbColor;
         String lbl = (style == STYLE_PS) ? c.psLabel : c.xbLabel;
         if (c.id == SPECIAL_TOGGLE_GYRO && gyroEnabled) baseCol = 0xFFEA580C;
+        if (c.id == SPECIAL_TOGGLE_GYRO && !gyroSupported) baseCol = 0xFF334155;
 
-        boolean active = c.isActiveOutput();
-        int activeFill = c.toggleMode && c.toggledOn ? 0xFFF59E0B : (c.isCircle ? baseCol : accent);
+        boolean toggledOn = c.toggleMode && touchState.isToggledOn(c.id);
+        int activeFill = toggledOn ? 0xFFF59E0B : (c.isCircle ? baseCol : accent);
 
         if (c.isCircle) {
             float rad = c.r * c.scale;
             fillPaint.setColor(active ? activeFill : 0xFF111827);
             canvas.drawCircle(c.cx, c.cy, rad, fillPaint);
 
-            strokePaint.setColor(c.toggleMode && c.toggledOn ? 0xFFFDE68A : baseCol);
-            strokePaint.setStrokeWidth(active ? 6f : 3.5f);
+            strokePaint.setColor(toggledOn ? 0xFFFDE68A : baseCol);
+            strokePaint.setStrokeWidth(active ? 2.5f * density : 1.5f * density);
             canvas.drawCircle(c.cx, c.cy, rad, strokePaint);
 
             if (isSelected) {
-                canvas.drawCircle(c.cx, c.cy, rad + 10f, dashPaint);
+                canvas.drawCircle(c.cx, c.cy, rad + 4f * density, dashPaint);
             }
 
-            textPaint.setColor(active ? (c.toggleMode && c.toggledOn ? 0xFF050811 : Color.WHITE) : baseCol);
+            textPaint.setColor(active ? (toggledOn ? 0xFF050811 : Color.WHITE) : baseCol);
             textPaint.setTextSize(rad * (lbl.length() > 2 ? 0.50f : 0.84f));
             Paint.FontMetrics fm = textPaint.getFontMetrics();
             canvas.drawText(lbl, c.cx, c.cy - (fm.ascent + fm.descent) / 2f, textPaint);
 
-            // Toggle mode badge
             if (c.toggleMode) {
-                drawToggleBadge(canvas, c.cx + rad * 0.68f, c.cy - rad * 0.68f, rad * 0.30f, c.toggledOn);
+                drawToggleBadge(canvas, c.cx + rad * 0.68f, c.cy - rad * 0.68f, rad * 0.30f, toggledOn);
             }
         } else if (c.rect != null) {
             float rad = c.rect.height() * 0.3f;
@@ -834,22 +1037,23 @@ public class GamepadView extends View {
             canvas.drawRoundRect(c.rect, rad, rad, fillPaint);
 
             strokePaint.setColor(active ? Color.WHITE : (c.toggleMode ? 0xFFFBBF24 : 0x5594A3B8));
-            strokePaint.setStrokeWidth(c.toggleMode ? 3.5f : 2.5f);
+            strokePaint.setStrokeWidth(c.toggleMode ? 1.8f * density : 1.1f * density);
             canvas.drawRoundRect(c.rect, rad, rad, strokePaint);
 
             if (isSelected) {
-                RectF sel = new RectF(c.rect.left - 8f, c.rect.top - 8f, c.rect.right + 8f, c.rect.bottom + 8f);
-                canvas.drawRoundRect(sel, rad + 4f, rad + 4f, dashPaint);
+                float p = 3.5f * density;
+                tmpRect.set(c.rect.left - p, c.rect.top - p, c.rect.right + p, c.rect.bottom + p);
+                canvas.drawRoundRect(tmpRect, rad + p * 0.5f, rad + p * 0.5f, dashPaint);
             }
 
             textPaint.setColor(active ? 0xFF050811 : Color.WHITE);
-            float ts = c.rect.height() * (lbl.length() > 14 ? 0.27f : 0.35f);
-            textPaint.setTextSize(ts);
+            textPaint.setTextSize(c.rect.height() * (lbl.length() > 14 ? 0.27f : 0.34f));
             Paint.FontMetrics fm = textPaint.getFontMetrics();
             canvas.drawText(lbl, c.cx, c.cy - (fm.ascent + fm.descent) / 2f, textPaint);
 
             if (c.toggleMode) {
-                drawToggleBadge(canvas, c.rect.right - 14f, c.rect.top + 14f, Math.max(13f, c.rect.height() * 0.22f), c.toggledOn);
+                drawToggleBadge(canvas, c.rect.right - 6f * density, c.rect.top + 6f * density,
+                        Math.max(6f * density, c.rect.height() * 0.22f), toggledOn);
             }
         }
     }
@@ -871,11 +1075,11 @@ public class GamepadView extends View {
         canvas.drawCircle(s.baseX, s.baseY, rad, fillPaint);
 
         strokePaint.setColor(s.active ? accent : 0x5594A3B8);
-        strokePaint.setStrokeWidth(s.active ? 5f : 3f);
+        strokePaint.setStrokeWidth(s.active ? 2.2f * density : 1.3f * density);
         canvas.drawCircle(s.baseX, s.baseY, rad, strokePaint);
 
         if (isSelected) {
-            canvas.drawCircle(s.baseX, s.baseY, rad + 10f, dashPaint);
+            canvas.drawCircle(s.baseX, s.baseY, rad + 4f * density, dashPaint);
         }
 
         float knobR = rad * 0.42f;
@@ -883,7 +1087,7 @@ public class GamepadView extends View {
         canvas.drawCircle(s.knobX, s.knobY, knobR, fillPaint);
 
         strokePaint.setColor(Color.WHITE);
-        strokePaint.setStrokeWidth(2.5f);
+        strokePaint.setStrokeWidth(1.2f * density);
         canvas.drawCircle(s.knobX, s.knobY, knobR, strokePaint);
 
         textPaint.setColor(s.active ? 0xFF050811 : 0xFFCBD5E1);
