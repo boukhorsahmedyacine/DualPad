@@ -11,6 +11,10 @@ import java.util.Deque;
  */
 public final class TxScheduler {
 
+    public interface NanoClock {
+        long nanoTime();
+    }
+
     public static final class OutFrame {
         public final int buttons;
         public final int lt;
@@ -39,13 +43,19 @@ public final class TxScheduler {
     }
 
     private final int maxDigitalEvents;
+    private final NanoClock clock;
     private final Deque<byte[]> priorityQueue = new ArrayDeque<>(16);
     private final Deque<OutFrame> digitalQueue = new ArrayDeque<>(32);
     private OutFrame latestAnalog = null;
     private OutFrame lastQueued = OutFrame.neutral();
 
     public TxScheduler(int maxDigitalEvents) {
+        this(maxDigitalEvents, System::nanoTime);
+    }
+
+    public TxScheduler(int maxDigitalEvents, NanoClock clock) {
         this.maxDigitalEvents = Math.max(4, maxDigitalEvents);
+        this.clock = clock != null ? clock : System::nanoTime;
     }
 
     public synchronized void enqueuePriorityPacket(byte[] packet) {
@@ -83,11 +93,20 @@ public final class TxScheduler {
     }
 
     public synchronized Object poll(long timeoutMs) throws InterruptedException {
-        long deadline = System.currentTimeMillis() + timeoutMs;
-        while (priorityQueue.isEmpty() && digitalQueue.isEmpty() && latestAnalog == null) {
-            long rem = deadline - System.currentTimeMillis();
-            if (rem <= 0) return null;
-            wait(rem);
+        if (priorityQueue.isEmpty() && digitalQueue.isEmpty() && latestAnalog == null) {
+            if (timeoutMs <= 0L) {
+                return null;
+            }
+            long startNs = clock.nanoTime();
+            long timeoutNs = timeoutMs * 1_000_000L;
+            while (priorityQueue.isEmpty() && digitalQueue.isEmpty() && latestAnalog == null) {
+                long elapsedNs = clock.nanoTime() - startNs;
+                long remNs = timeoutNs - elapsedNs;
+                if (remNs <= 0L) {
+                    return null;
+                }
+                wait(remNs / 1_000_000L, (int) (remNs % 1_000_000L));
+            }
         }
         if (!priorityQueue.isEmpty()) {
             return priorityQueue.pollFirst();

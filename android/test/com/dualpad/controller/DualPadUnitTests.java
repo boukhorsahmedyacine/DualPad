@@ -211,4 +211,436 @@ public class DualPadUnitTests {
         assertEquals(0, f2.buttons);
         assertNull(sch.poll(10)); // analog flood superseded by newer digital frames
     }
+
+    private static final class FakeClock implements TxScheduler.NanoClock {
+        private long nowNs = 1_000_000_000L;
+
+        @Override
+        public long nanoTime() {
+            return nowNs;
+        }
+
+        void advanceMs(long ms) {
+            nowNs += ms * 1_000_000L;
+        }
+    }
+
+    private static final class RecordingListener implements UdpGamepadClient.Listener {
+        final java.util.List<UdpGamepadClient.ConnState> states = new java.util.ArrayList<>();
+        int assignedSlot = -1;
+        int lastLarge = -1;
+        int lastSmall = -1;
+        int lastRtt = -1;
+        boolean lastStale = false;
+        int deviceKeysIssued = 0;
+        int forgottenCount = 0;
+
+        @Override
+        public void onStateChanged(UdpGamepadClient.ConnState state, String message) {
+            states.add(state);
+        }
+
+        @Override
+        public void onAssigned(int slot) {
+            assignedSlot = slot;
+        }
+
+        @Override
+        public void onStyleChanged(int style) {}
+
+        @Override
+        public void onRumble(int largeMotor, int smallMotor) {
+            lastLarge = largeMotor;
+            lastSmall = smallMotor;
+        }
+
+        @Override
+        public void onPing(int rttMs, boolean inputStale) {
+            lastRtt = rttMs;
+            lastStale = inputStale;
+        }
+
+        @Override
+        public void onDeviceKeyIssued(String host, int port, byte[] deviceKey) {
+            deviceKeysIssued++;
+        }
+
+        @Override
+        public void onDeviceForgotten() {
+            forgottenCount++;
+        }
+    }
+
+    private static byte[] makePairAck(
+            int status, int slot, int style, int flags,
+            long sessionId, byte[] serverNonce, byte[] clientNonce,
+            byte[] authKey, byte[] sessionKey, byte[] deviceKey
+    ) throws Exception {
+        byte[] buf = new byte[ProtocolV11.PAIR_ACK_LEN];
+        java.nio.ByteBuffer bb = java.nio.ByteBuffer.wrap(buf).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        bb.put((byte) 'D').put((byte) 'P').put((byte) ProtocolV11.PROTOCOL_VERSION).put((byte) ProtocolV11.MSG_PAIR_ACK);
+        bb.put((byte) status).put((byte) slot).put((byte) style).put((byte) flags);
+        bb.putLong(sessionId);
+        bb.put(serverNonce);
+        byte[] wrappedSess = (status == ProtocolV11.STATUS_OK)
+                ? ProtocolV11.unwrapSessionKey(authKey, clientNonce, serverNonce, sessionKey) : new byte[32];
+        byte[] wrappedDev = (status == ProtocolV11.STATUS_OK && (flags & 1) != 0)
+                ? ProtocolV11.unwrapDeviceKey(authKey, clientNonce, serverNonce, deviceKey) : new byte[32];
+        bb.put(wrappedSess);
+        bb.put(wrappedDev);
+        bb.put(Arrays.copyOf(clientNonce, 8));
+        javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
+        mac.init(new javax.crypto.spec.SecretKeySpec(authKey, "HmacSHA256"));
+        mac.update(buf, 0, 104);
+        byte[] tag = mac.doFinal();
+        System.arraycopy(tag, 0, buf, 104, 16);
+        return buf;
+    }
+
+    private static byte[] makeDisconnectNotice(long sessionId, int serverSeq, int reason, byte[] sessionKey) throws Exception {
+        byte[] buf = new byte[ProtocolV11.DISCONNECT_NOTICE_LEN];
+        java.nio.ByteBuffer bb = java.nio.ByteBuffer.wrap(buf).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        bb.put((byte) 'D').put((byte) 'P').put((byte) ProtocolV11.PROTOCOL_VERSION).put((byte) ProtocolV11.MSG_DISCONNECT_NOTICE);
+        bb.putLong(sessionId);
+        bb.putInt(serverSeq);
+        bb.put((byte) reason);
+        javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
+        mac.init(new javax.crypto.spec.SecretKeySpec(sessionKey, "HmacSHA256"));
+        mac.update(buf, 0, 20);
+        System.arraycopy(mac.doFinal(), 0, buf, 20, 16);
+        return buf;
+    }
+
+    private static byte[] makePong(long sessionId, int pingSeq, int slot, int flags, byte[] sessionKey) throws Exception {
+        byte[] buf = new byte[ProtocolV11.PONG_LEN];
+        java.nio.ByteBuffer bb = java.nio.ByteBuffer.wrap(buf).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        bb.put((byte) 'D').put((byte) 'P').put((byte) ProtocolV11.PROTOCOL_VERSION).put((byte) ProtocolV11.MSG_PONG);
+        bb.putLong(sessionId);
+        bb.putInt(pingSeq);
+        bb.put((byte) slot).put((byte) flags);
+        javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
+        mac.init(new javax.crypto.spec.SecretKeySpec(sessionKey, "HmacSHA256"));
+        mac.update(buf, 0, 20);
+        System.arraycopy(mac.doFinal(), 0, buf, 20, 16);
+        return buf;
+    }
+
+    private static byte[] drainPriorityOfType(UdpGamepadClient client, int msgType) throws Exception {
+        for (int i = 0; i < 10; i++) {
+            Object obj = client.pollScheduledForTest(0);
+            if (obj == null) return null;
+            if (obj instanceof byte[]) {
+                byte[] b = (byte[]) obj;
+                if (ProtocolV11.parseHeader(b, b.length) == msgType) return b;
+            }
+        }
+        return null;
+    }
+
+    @Test
+    public void pauseInvalidatesSessionAndResumeEstablishesFreshNeutralSession() throws Exception {
+        FakeClock clock = new FakeClock();
+        RecordingListener listener = new RecordingListener();
+        byte[] inviteKey = new byte[32];
+        byte[] devKey = new byte[32];
+        byte[] sessKey1 = new byte[32];
+        byte[] sessKey2 = new byte[32];
+        Arrays.fill(inviteKey, (byte) 0x11);
+        Arrays.fill(devKey, (byte) 0x22);
+        Arrays.fill(sessKey1, (byte) 0x33);
+        Arrays.fill(sessKey2, (byte) 0x44);
+
+        ProtocolV11.ConnectionConfig cfg = new ProtocolV11.ConnectionConfig(
+                ProtocolV11.PAIR_MODE_QR, "192.168.1.10", 3460, 1, 123L, inviteKey, null);
+        UdpGamepadClient client = new UdpGamepadClient(cfg, ProtocolV11.STYLE_XBOX, new byte[16], "Pixel", null, listener, clock);
+        client.startForTestNoThreads();
+        assertEquals(UdpGamepadClient.ConnState.PAIRING, client.getConnState());
+
+        byte[] cNonce1 = client.getActiveClientNonceForTest();
+        byte[] ack1 = makePairAck(ProtocolV11.STATUS_OK, 1, ProtocolV11.STYLE_XBOX, 1,
+                1001L, new byte[16], cNonce1, inviteKey, sessKey1, devKey);
+        client.handleIncomingForTest(ack1, ack1.length);
+        assertEquals(UdpGamepadClient.ConnState.CONNECTED, client.getConnState());
+        assertTrue(client.isConnected());
+        assertEquals(1, listener.deviceKeysIssued);
+
+        // Drain initial pair + neutral packets, queue active gameplay input.
+        while (client.pollScheduledForTest(0) != null) {}
+        client.sendReport(0x1000, 0, 255, (short) 20000, (short) 0, (short) 0, (short) 0);
+
+        client.pauseSession();
+        assertEquals(UdpGamepadClient.ConnState.PAUSED, client.getConnState());
+        assertFalse(client.isConnected());
+        assertFalse(client.hasSessionKeyForTest());
+        assertEquals(0L, client.getSessionIdForTest());
+        assertEquals(0, listener.lastLarge);
+        assertEquals(0, listener.lastSmall);
+        assertNotNull(drainPriorityOfType(client, ProtocolV11.MSG_INPUT_REPORT));
+        assertNotNull(drainPriorityOfType(client, ProtocolV11.MSG_DISCONNECT));
+
+        while (client.pollScheduledForTest(0) != null) {}
+        client.resumeSession();
+        assertEquals(UdpGamepadClient.ConnState.RECONNECTING, client.getConnState());
+        byte[] reconnPkt = drainPriorityOfType(client, ProtocolV11.MSG_PAIR_REQ);
+        assertNotNull("resume must initiate reconnect PAIR_REQ", reconnPkt);
+        assertEquals(ProtocolV11.PAIR_MODE_RECONNECT, reconnPkt[4] & 0xFF);
+
+        byte[] cNonce2 = client.getActiveClientNonceForTest();
+        byte[] ack2 = makePairAck(ProtocolV11.STATUS_OK, 2, ProtocolV11.STYLE_XBOX, 0,
+                2002L, new byte[16], cNonce2, devKey, sessKey2, null);
+        client.handleIncomingForTest(ack2, ack2.length);
+        assertEquals(UdpGamepadClient.ConnState.CONNECTED, client.getConnState());
+        assertEquals(2002L, client.getSessionIdForTest());
+        assertEquals(0, client.currentSnapshotForTest().buttons);
+        byte[] freshNeutral = drainPriorityOfType(client, ProtocolV11.MSG_INPUT_REPORT);
+        assertNotNull("resume connect must send immediate neutral report", freshNeutral);
+        assertEquals(ProtocolV11.REPORT_FLAG_NEUTRAL, freshNeutral[28] & 0xFF);
+        client.stop();
+    }
+
+    @Test
+    public void initialResumeDuringPairingDoesNotClobberQrAndReconnectUsesDeviceKey() throws Exception {
+        FakeClock clock = new FakeClock();
+        RecordingListener listener = new RecordingListener();
+        byte[] inviteKey = new byte[32];
+        Arrays.fill(inviteKey, (byte) 0x55);
+
+        ProtocolV11.ConnectionConfig qrCfg = new ProtocolV11.ConnectionConfig(
+                ProtocolV11.PAIR_MODE_QR, "192.168.1.10", 3460, 0, 7L, inviteKey, null);
+        UdpGamepadClient qrClient = new UdpGamepadClient(qrCfg, ProtocolV11.STYLE_PS, new byte[16], "Pixel", null, listener, clock);
+        qrClient.startForTestNoThreads();
+        byte[] nonceBefore = qrClient.getActiveClientNonceForTest();
+        // Android calls onResume() immediately after onCreate() starts pairing.
+        qrClient.resumeSession();
+        assertEquals(UdpGamepadClient.ConnState.PAIRING, qrClient.getConnState());
+        assertArrayEquals(nonceBefore, qrClient.getActiveClientNonceForTest());
+        qrClient.stop();
+
+        // Reconnect mode config has secretKey == null and must use savedDeviceKey.
+        byte[] devKey = new byte[32];
+        Arrays.fill(devKey, (byte) 0x66);
+        ProtocolV11.ConnectionConfig recCfg = ProtocolV11.ConnectionConfig.forReconnect("192.168.1.10", "3460", 0);
+        UdpGamepadClient recClient = new UdpGamepadClient(recCfg, ProtocolV11.STYLE_PS, new byte[16], "Pixel", devKey, listener, clock);
+        recClient.startForTestNoThreads();
+        assertEquals(UdpGamepadClient.ConnState.RECONNECTING, recClient.getConnState());
+        assertNotNull(drainPriorityOfType(recClient, ProtocolV11.MSG_PAIR_REQ));
+        recClient.stop();
+    }
+
+    @Test
+    public void manualDisconnectIsRespectedAcrossPauseResumeUntilManualReconnect() throws Exception {
+        FakeClock clock = new FakeClock();
+        RecordingListener listener = new RecordingListener();
+        byte[] inviteKey = new byte[32];
+        byte[] devKey = new byte[32];
+        byte[] sessKey = new byte[32];
+        Arrays.fill(inviteKey, (byte) 0x12);
+        Arrays.fill(devKey, (byte) 0x23);
+        Arrays.fill(sessKey, (byte) 0x34);
+
+        ProtocolV11.ConnectionConfig cfg = new ProtocolV11.ConnectionConfig(
+                ProtocolV11.PAIR_MODE_QR, "192.168.1.10", 3460, 1, 9L, inviteKey, null);
+        UdpGamepadClient client = new UdpGamepadClient(cfg, ProtocolV11.STYLE_XBOX, new byte[16], "Pixel", null, listener, clock);
+        client.startForTestNoThreads();
+        byte[] ack = makePairAck(ProtocolV11.STATUS_OK, 1, ProtocolV11.STYLE_XBOX, 1,
+                500L, new byte[16], client.getActiveClientNonceForTest(), inviteKey, sessKey, devKey);
+        client.handleIncomingForTest(ack, ack.length);
+
+        byte[] dn = makeDisconnectNotice(500L, 1, ProtocolV11.NOTICE_MANUAL_DISCONNECT, sessKey);
+        client.handleIncomingForTest(dn, dn.length);
+        assertEquals(UdpGamepadClient.ConnState.MANUALLY_DISCONNECTED, client.getConnState());
+        while (client.pollScheduledForTest(0) != null) {}
+
+        client.pauseSession();
+        assertEquals(UdpGamepadClient.ConnState.MANUALLY_DISCONNECTED, client.getConnState());
+        client.resumeSession();
+        assertEquals(UdpGamepadClient.ConnState.MANUALLY_DISCONNECTED, client.getConnState());
+        assertNull("must not auto-reconnect after manual PC disconnect", client.pollScheduledForTest(0));
+
+        // Explicit user tap triggers manualReconnect.
+        client.manualReconnect();
+        assertEquals(UdpGamepadClient.ConnState.RECONNECTING, client.getConnState());
+        assertNotNull(drainPriorityOfType(client, ProtocolV11.MSG_PAIR_REQ));
+        client.stop();
+    }
+
+    @Test
+    public void forgottenDeviceCannotReconnectViaNoticeOrUnauthorizedAck() throws Exception {
+        FakeClock clock = new FakeClock();
+        RecordingListener listener = new RecordingListener();
+        byte[] devKey = new byte[32];
+        byte[] sessKey = new byte[32];
+        Arrays.fill(devKey, (byte) 0x77);
+        Arrays.fill(sessKey, (byte) 0x88);
+
+        ProtocolV11.ConnectionConfig cfg = ProtocolV11.ConnectionConfig.forReconnect("192.168.1.10", "3460", 0);
+        UdpGamepadClient client = new UdpGamepadClient(cfg, ProtocolV11.STYLE_PS, new byte[16], "Pixel", devKey, listener, clock);
+        client.startForTestNoThreads();
+        byte[] ack = makePairAck(ProtocolV11.STATUS_OK, 1, ProtocolV11.STYLE_PS, 0,
+                900L, new byte[16], client.getActiveClientNonceForTest(), devKey, sessKey, null);
+        client.handleIncomingForTest(ack, ack.length);
+
+        byte[] forgot = makeDisconnectNotice(900L, 1, ProtocolV11.NOTICE_DEVICE_FORGOTTEN, sessKey);
+        client.handleIncomingForTest(forgot, forgot.length);
+        assertEquals(UdpGamepadClient.ConnState.AUTH_FAILED, client.getConnState());
+        assertNull(client.getDeviceKeyForTest());
+        assertEquals(1, listener.forgottenCount);
+        while (client.pollScheduledForTest(0) != null) {}
+
+        client.pauseSession();
+        client.resumeSession();
+        client.manualReconnect();
+        assertEquals(UdpGamepadClient.ConnState.AUTH_FAILED, client.getConnState());
+        assertNull(client.pollScheduledForTest(0));
+        client.stop();
+
+        // Also verify unauthorized reconnect PAIR_ACK wipes deviceKey.
+        RecordingListener listener2 = new RecordingListener();
+        UdpGamepadClient client2 = new UdpGamepadClient(cfg, ProtocolV11.STYLE_PS, new byte[16], "Pixel", devKey, listener2, clock);
+        client2.startForTestNoThreads();
+        byte[] unauth = makePairAck(ProtocolV11.STATUS_ERR_UNAUTHORIZED, 0, ProtocolV11.STYLE_UNCHANGED, 0,
+                0L, new byte[16], client2.getActiveClientNonceForTest(), devKey, sessKey, null);
+        client2.handleIncomingForTest(unauth, unauth.length);
+        assertEquals(UdpGamepadClient.ConnState.AUTH_FAILED, client2.getConnState());
+        assertNull(client2.getDeviceKeyForTest());
+        assertEquals(1, listener2.forgottenCount);
+        client2.stop();
+    }
+
+    @Test
+    public void rapidPauseResumeAndDelayedOldSessionMessagesCannotCorruptState() throws Exception {
+        FakeClock clock = new FakeClock();
+        RecordingListener listener = new RecordingListener();
+        byte[] devKey = new byte[32];
+        byte[] oldSessKey = new byte[32];
+        byte[] newSessKey = new byte[32];
+        Arrays.fill(devKey, (byte) 0x31);
+        Arrays.fill(oldSessKey, (byte) 0x32);
+        Arrays.fill(newSessKey, (byte) 0x33);
+
+        ProtocolV11.ConnectionConfig cfg = ProtocolV11.ConnectionConfig.forReconnect("192.168.1.10", "3460", 0);
+        UdpGamepadClient client = new UdpGamepadClient(cfg, ProtocolV11.STYLE_PS, new byte[16], "Pixel", devKey, listener, clock);
+        client.startForTestNoThreads();
+        byte[] oldNonce = client.getActiveClientNonceForTest();
+        byte[] oldAck = makePairAck(ProtocolV11.STATUS_OK, 1, ProtocolV11.STYLE_PS, 0,
+                111L, new byte[16], oldNonce, devKey, oldSessKey, null);
+        client.handleIncomingForTest(oldAck, oldAck.length);
+
+        long genBefore = client.getSessionGenerationForTest();
+        client.pauseSession();
+        client.pauseSession(); // idempotent rapid pause
+        assertEquals(genBefore + 1L, client.getSessionGenerationForTest());
+
+        client.resumeSession();
+        byte[] newNonce = client.getActiveClientNonceForTest();
+        client.resumeSession(); // idempotent rapid resume
+        assertArrayEquals(newNonce, client.getActiveClientNonceForTest());
+
+        // Delayed error PAIR_ACK from old attempt MUST be ignored (nonce mismatch).
+        byte[] staleErrAck = makePairAck(ProtocolV11.STATUS_ERR_SLOT_OCCUPIED, 0, ProtocolV11.STYLE_UNCHANGED, 0,
+                0L, new byte[16], oldNonce, devKey, oldSessKey, null);
+        client.handleIncomingForTest(staleErrAck, staleErrAck.length);
+        assertEquals(UdpGamepadClient.ConnState.RECONNECTING, client.getConnState());
+
+        // Delayed old-session DISCONNECT_NOTICE MUST be ignored.
+        byte[] staleDisc = makeDisconnectNotice(111L, 5, ProtocolV11.NOTICE_MANUAL_DISCONNECT, oldSessKey);
+        client.handleIncomingForTest(staleDisc, staleDisc.length);
+        assertEquals(UdpGamepadClient.ConnState.RECONNECTING, client.getConnState());
+
+        // Accept valid new session ACK.
+        byte[] newAck = makePairAck(ProtocolV11.STATUS_OK, 2, ProtocolV11.STYLE_PS, 0,
+                222L, new byte[16], newNonce, devKey, newSessKey, null);
+        client.handleIncomingForTest(newAck, newAck.length);
+        assertEquals(UdpGamepadClient.ConnState.CONNECTED, client.getConnState());
+        assertEquals(222L, client.getSessionIdForTest());
+
+        // Delayed old-session PONG or DISCONNECT_NOTICE while CONNECTED on 222L MUST be ignored.
+        client.handleIncomingForTest(staleDisc, staleDisc.length);
+        assertEquals(UdpGamepadClient.ConnState.CONNECTED, client.getConnState());
+        assertEquals(222L, client.getSessionIdForTest());
+        client.stop();
+    }
+
+    @Test
+    public void monotonicTimingGovernsTxPollRefreshPingBackoffAndFreshness() throws Exception {
+        // 1. TxScheduler poll uses injected monotonic clock
+        FakeClock clock = new FakeClock();
+        TxScheduler sch = new TxScheduler(8, clock);
+        assertNull(sch.poll(0));
+
+        long t0 = System.nanoTime();
+        TxScheduler realSch = new TxScheduler(8);
+        assertNull(realSch.poll(25));
+        assertTrue((System.nanoTime() - t0) >= 20_000_000L);
+
+        // 2. Refresh snapshot (33 ms), Ping + RTT (1200 ms), Session Stale (8000 ms), Reconnect backoff (1s -> 2s -> 4s)
+        RecordingListener listener = new RecordingListener();
+        byte[] devKey = new byte[32];
+        byte[] sessKey = new byte[32];
+        Arrays.fill(devKey, (byte) 0x51);
+        Arrays.fill(sessKey, (byte) 0x52);
+
+        ProtocolV11.ConnectionConfig cfg = ProtocolV11.ConnectionConfig.forReconnect("192.168.1.10", "3460", 0);
+        UdpGamepadClient client = new UdpGamepadClient(cfg, ProtocolV11.STYLE_PS, new byte[16], "Pixel", devKey, listener, clock);
+        client.startForTestNoThreads();
+        byte[] ack = makePairAck(ProtocolV11.STATUS_OK, 1, ProtocolV11.STYLE_PS, 0,
+                777L, new byte[16], client.getActiveClientNonceForTest(), devKey, sessKey, null);
+        client.handleIncomingForTest(ack, ack.length);
+        while (client.pollScheduledForTest(0) != null) {}
+
+        // Refresh not due before 33 ms, due at 33 ms.
+        clock.advanceMs(20);
+        assertNull(client.maybeBuildPeriodicSnapshotForTest());
+        clock.advanceMs(13);
+        assertNotNull(client.maybeBuildPeriodicSnapshotForTest());
+
+        // Ping sent on first maintenance tick.
+        client.tickMaintenanceForTest();
+        byte[] ping1 = drainPriorityOfType(client, ProtocolV11.MSG_PING);
+        assertNotNull(ping1);
+        int pingSeq1 = java.nio.ByteBuffer.wrap(ping1).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(12);
+        clock.advanceMs(15);
+        byte[] pong1 = makePong(777L, pingSeq1, 1, 0, sessKey);
+        client.handleIncomingForTest(pong1, pong1.length);
+        assertEquals(15, listener.lastRtt);
+
+        // Next ping NOT sent until 1200 ms after previous ping.
+        clock.advanceMs(1000);
+        client.tickMaintenanceForTest();
+        assertNull(drainPriorityOfType(client, ProtocolV11.MSG_PING));
+        clock.advanceMs(200);
+        client.tickMaintenanceForTest();
+        assertNotNull(drainPriorityOfType(client, ProtocolV11.MSG_PING));
+
+        // 8000 ms without server rx triggers RECONNECTING.
+        clock.advanceMs(8001);
+        client.tickMaintenanceForTest();
+        assertEquals(UdpGamepadClient.ConnState.RECONNECTING, client.getConnState());
+        assertFalse(client.hasSessionKeyForTest());
+
+        // Backoff progression: 1000 ms -> 2000 ms -> 4000 ms.
+        clock.advanceMs(999);
+        client.tickMaintenanceForTest();
+        assertNull(drainPriorityOfType(client, ProtocolV11.MSG_PAIR_REQ));
+        clock.advanceMs(1);
+        client.tickMaintenanceForTest();
+        assertNotNull(drainPriorityOfType(client, ProtocolV11.MSG_PAIR_REQ));
+        while (client.pollScheduledForTest(0) != null) {}
+
+        clock.advanceMs(1999);
+        client.tickMaintenanceForTest();
+        assertNull(drainPriorityOfType(client, ProtocolV11.MSG_PAIR_REQ));
+        clock.advanceMs(1);
+        client.tickMaintenanceForTest();
+        assertNotNull(drainPriorityOfType(client, ProtocolV11.MSG_PAIR_REQ));
+        while (client.pollScheduledForTest(0) != null) {}
+
+        clock.advanceMs(3999);
+        client.tickMaintenanceForTest();
+        assertNull(drainPriorityOfType(client, ProtocolV11.MSG_PAIR_REQ));
+        clock.advanceMs(1);
+        client.tickMaintenanceForTest();
+        assertNotNull(drainPriorityOfType(client, ProtocolV11.MSG_PAIR_REQ));
+        client.stop();
+    }
 }

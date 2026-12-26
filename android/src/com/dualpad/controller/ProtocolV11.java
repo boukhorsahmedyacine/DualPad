@@ -250,12 +250,16 @@ public final class ProtocolV11 {
         boolean nonceOk = expectedClientNonce != null && expectedClientNonce.length >= 8
                 && MessageDigest.isEqual(echoNonce, Arrays.copyOf(expectedClientNonce, 8));
 
-        // Security rule: OK and PENDING_APPROVAL MUST verify both MAC and client nonce echo.
-        if ((status == STATUS_OK || status == STATUS_PENDING_APPROVAL) && (!macOk || !nonceOk)) {
+        // Reject delayed/stale PAIR_ACKs from previous pairing attempts across ALL statuses.
+        if (!nonceOk) {
+            return null;
+        }
+        // Security rule: OK and PENDING_APPROVAL MUST also verify the MAC.
+        if ((status == STATUS_OK || status == STATUS_PENDING_APPROVAL) && !macOk) {
             return null;
         }
         return new PairAck(status, assignedSlot, effectiveStyle, flags, sessionId,
-                serverNonce, wrappedSess, wrappedDev, echoNonce, macOk && nonceOk);
+                serverNonce, wrappedSess, wrappedDev, echoNonce, macOk);
     }
 
     public static byte[] encodeInputReport(

@@ -51,7 +51,7 @@ public class GamepadActivity extends Activity implements SensorEventListener {
                 pairMode, host, port, slot, inviteId, secretKey, null
         );
         byte[] deviceId = loadOrCreateDeviceId();
-        byte[] savedDeviceKey = loadSavedDeviceKey();
+        byte[] savedDeviceKey = loadSavedDeviceKeyFor(host, port);
         String deviceName = Build.MODEL != null ? Build.MODEL : "Android";
 
         padView = new GamepadView(this, style, layout, new GamepadView.ReportCallback() {
@@ -160,7 +160,12 @@ public class GamepadActivity extends Activity implements SensorEventListener {
         return id;
     }
 
-    private byte[] loadSavedDeviceKey() {
+    private byte[] loadSavedDeviceKeyFor(String host, int port) {
+        String pairedHost = prefs.getString("paired_host", null);
+        int pairedPort = prefs.getInt("paired_port", -1);
+        if (host == null || pairedHost == null || !pairedHost.equalsIgnoreCase(host.trim()) || pairedPort != port) {
+            return null;
+        }
         String hex = prefs.getString("device_key_hex", null);
         if (hex == null || hex.length() != 64) return null;
         try {
@@ -217,6 +222,7 @@ public class GamepadActivity extends Activity implements SensorEventListener {
         super.onResume();
         hideSystemBars();
         if (padView != null) {
+            padView.resetAllInputsAndNotify();
             updateAccelerometerRegistration(padView.shouldRunGyroSensor());
         }
         if (udpClient != null) {
