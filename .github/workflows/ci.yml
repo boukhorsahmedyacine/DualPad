@@ -66,12 +66,17 @@ jobs:
       - name: Verify start.bat launches dualpad-pc.exe without Rust on PATH
         shell: pwsh
         run: |
-          $smokeDir = Join-Path $env:RUNNER_TEMP "dualpad-win-smoke"
+          $smokeRoot = Join-Path $env:RUNNER_TEMP "DualPad v1.1.0 smoke"
+          $smokeWin = Join-Path $smokeRoot "windows"
+          $smokeAndroid = Join-Path $smokeRoot "android"
           $cfgDir = Join-Path $env:RUNNER_TEMP "dualpad-cfg-smoke"
-          Remove-Item -Recurse -Force $smokeDir, $cfgDir -ErrorAction SilentlyContinue
-          New-Item -ItemType Directory -Force $smokeDir, $cfgDir | Out-Null
-          Copy-Item -Force "dist/windows/dualpad-pc.exe" "$smokeDir/dualpad-pc.exe"
-          Copy-Item -Force "dist/windows/start.bat" "$smokeDir/start.bat"
+          $stdoutLog = Join-Path $env:RUNNER_TEMP "dualpad-win-stdout.log"
+          $stderrLog = Join-Path $env:RUNNER_TEMP "dualpad-win-stderr.log"
+          Remove-Item -Recurse -Force $smokeRoot, $cfgDir, $stdoutLog, $stderrLog -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force $smokeWin, $smokeAndroid, $cfgDir | Out-Null
+          Copy-Item -Force "dist/windows/dualpad-pc.exe" "$smokeWin/dualpad-pc.exe"
+          Copy-Item -Force "dist/windows/start.bat" "$smokeWin/start.bat"
+          [System.IO.File]::WriteAllBytes("$smokeAndroid/DualPad.apk", [System.Text.Encoding]::ASCII.GetBytes("PK`x03`x04smoke-test-apk"))
 
           $origPath = $env:PATH
           $filtered = ($origPath -split ';') | Where-Object {
@@ -82,6 +87,7 @@ jobs:
             throw "cargo is still present on PATH in launcher smoke test"
           }
 
+          Remove-Item Env:\DUALPAD_APK_PATH -ErrorAction SilentlyContinue
           $env:NO_WINDOW = "1"
           $env:HTTP_PORT = "13459"
           $env:UDP_PORT = "13460"
@@ -90,32 +96,38 @@ jobs:
 
           $proc = $null
           try {
-            $proc = Start-Process -FilePath "cmd.exe" -ArgumentList @('/c', 'start.bat') -WorkingDirectory $smokeDir -PassThru -WindowStyle Hidden
+            $proc = Start-Process -FilePath "cmd.exe" -ArgumentList @('/d', '/c', 'start.bat') -WorkingDirectory $smokeWin -RedirectStandardOutput $stdoutLog -RedirectStandardError $stderrLog -PassThru -WindowStyle Hidden
             $ok = $false
             for ($i = 0; $i -lt 40; $i++) {
               Start-Sleep -Milliseconds 250
+              if ($proc.HasExited) {
+                Write-Host "cmd.exe exited early with code $($proc.ExitCode)"
+                break
+              }
               try {
                 $resp = Invoke-RestMethod -Uri "http://127.0.0.1:13459/api/info" -TimeoutSec 2
-                if ($resp.version -eq "1.1.0") {
-                  Write-Host "Launcher smoke test OK: version=$($resp.version) vigem=$($resp.vigemAvailable)"
+                if ($resp.version -eq "1.1.0" -and $resp.apkShare.apkAvailable -eq $true) {
+                  Write-Host "Launcher smoke test OK: version=$($resp.version) apkAvailable=$($resp.apkShare.apkAvailable) vigem=$($resp.vigemAvailable)"
                   $ok = $true
                   break
                 }
               } catch {}
             }
             if (-not $ok) {
-              throw "start.bat did not serve http://127.0.0.1:13459/api/info with version 1.1.0"
+              if (Test-Path $stdoutLog) { Write-Host "--- STDOUT ---"; Get-Content $stdoutLog }
+              if (Test-Path $stderrLog) { Write-Host "--- STDERR ---"; Get-Content $stderrLog }
+              throw "start.bat did not serve http://127.0.0.1:13459/api/info with version 1.1.0 and apkAvailable=true"
             }
           } finally {
             $env:PATH = $origPath
             Get-CimInstance Win32_Process -Filter "Name='dualpad-pc.exe'" -ErrorAction SilentlyContinue |
-              Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($smokeDir, [System.StringComparison]::OrdinalIgnoreCase) } |
+              Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($smokeWin, [System.StringComparison]::OrdinalIgnoreCase) } |
               ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
             if ($proc -and -not $proc.HasExited) {
               Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
             }
             Start-Sleep -Milliseconds 300
-            Remove-Item -Recurse -Force $smokeDir, $cfgDir -ErrorAction SilentlyContinue
+            Remove-Item -Recurse -Force $smokeRoot, $cfgDir, $stdoutLog, $stderrLog -ErrorAction SilentlyContinue
           }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
