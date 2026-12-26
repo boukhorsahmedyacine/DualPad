@@ -1,0 +1,629 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DualPad PC — 2-Player Wi-Fi Gamepad Hub</title>
+  <style>
+    :root {
+      --bg: #070a12; --card: #111827; --in: #0a0f1d;
+      --border: rgba(148,163,184,.16); --text: #f8fafc; --muted: #94a3b8;
+      --p1: #38bdf8; --p2: #fb923c; --green: #22c55e; --red: #f43f5e;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; color: var(--text); min-height: 100vh;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+      background: radial-gradient(circle at 12% -10%, rgba(56,189,248,.13), transparent 40%),
+                  radial-gradient(circle at 88% 0%, rgba(251,146,60,.13), transparent 40%), var(--bg);
+    }
+    .shell { max-width: 1180px; margin: 0 auto; padding: 16px 20px 40px; }
+    .topbar {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+      padding: 12px 16px; background: rgba(17,24,39,.88); border: 1px solid var(--border);
+      border-radius: 18px; margin-bottom: 18px;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .logo {
+      width: 42px; height: 42px; border-radius: 13px; display: grid; place-items: center; font-size: 21px;
+      background: linear-gradient(135deg, #0ea5e9, #fb923c);
+    }
+    .title { font-weight: 800; font-size: 18px; }
+    .sub { font-size: 12.5px; color: var(--muted); }
+    .pill { font-size: 11.5px; font-weight: 700; padding: 4px 10px; border-radius: 999px; background: rgba(148,163,184,.16); }
+    .pill.green { background: rgba(34,197,94,.16); color: #4ade80; }
+    .pill.p1 { background: rgba(56,189,248,.18); color: #7dd3fc; }
+    .pill.p2 { background: rgba(251,146,60,.18); color: #fdba74; }
+    .grid { display: grid; grid-template-columns: minmax(0, 1fr) 310px; gap: 18px; align-items: start; }
+    .players-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .card {
+      background: rgba(17,24,39,.92); border: 1px solid var(--border); border-radius: 18px; padding: 16px;
+      box-shadow: 0 12px 30px rgba(0,0,0,.28);
+    }
+    .card.p1-live { border-color: rgba(56,189,248,.5); }
+    .card.p2-live { border-color: rgba(251,146,60,.5); }
+    .head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+    h2, h3 { margin: 0; font-size: 15.5px; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      padding: 8px 13px; border-radius: 11px; border: 1px solid var(--border);
+      background: rgba(148,163,184,.1); color: var(--text); font-size: 12.5px; font-weight: 600; cursor: pointer;
+    }
+    .btn:hover { background: rgba(148,163,184,.18); }
+    .btn.primary { background: linear-gradient(135deg, #0ea5e9, #6366f1); border-color: transparent; color: #fff; }
+    .btn.danger { color: #fda4af; border-color: rgba(244,63,94,.35); }
+    select, input[type="range"] { width: 100%; }
+    select {
+      background: var(--in); border: 1px solid var(--border); border-radius: 10px;
+      color: var(--text); padding: 8px 10px; font-size: 13px; outline: none;
+    }
+    .field { display: flex; flex-direction: column; gap: 5px; margin-top: 10px; }
+    .field label { font-size: 12px; font-weight: 600; color: var(--muted); display: flex; justify-content: space-between; }
+    .toggle {
+      display: flex; align-items: center; justify-content: space-between; padding: 8px 10px;
+      background: var(--in); border: 1px solid var(--border); border-radius: 10px; font-size: 13px; margin-top: 10px; cursor: pointer;
+    }
+    .toggle input { accent-color: var(--p1); width: 16px; height: 16px; }
+
+    /* Live Mini Controller Tester */
+    .pad-viz {
+      background: var(--in); border: 1px solid var(--border); border-radius: 14px; padding: 12px;
+      display: grid; grid-template-columns: 74px 1fr 74px; gap: 10px; align-items: center;
+    }
+    .stick-box {
+      width: 68px; height: 68px; border-radius: 50%; border: 1px solid rgba(148,163,184,.3);
+      background: rgba(15,23,42,.9); position: relative; margin: 0 auto;
+    }
+    .stick-dot {
+      width: 22px; height: 22px; border-radius: 50%; background: var(--p1);
+      position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+      box-shadow: 0 0 12px rgba(56,189,248,.6);
+    }
+    .p2-dot { background: var(--p2); box-shadow: 0 0 12px rgba(251,146,60,.6); }
+    .center-viz { display: flex; flex-direction: column; gap: 8px; align-items: center; }
+    .trig-row { display: flex; gap: 8px; width: 100%; }
+    .trig-track { flex: 1; height: 8px; background: rgba(148,163,184,.16); border-radius: 999px; overflow: hidden; }
+    .trig-fill { height: 100%; width: 0%; background: #38bdf8; }
+    .btns-grid { display: flex; gap: 5px; flex-wrap: wrap; justify-content: center; }
+    .vbtn {
+      min-width: 26px; height: 24px; padding: 0 6px; border-radius: 7px; font-size: 11px; font-weight: 800;
+      display: grid; place-items: center; background: rgba(148,163,184,.12); color: var(--muted);
+      border: 1px solid var(--border);
+    }
+    .vbtn.on { background: #38bdf8; color: #050811; border-color: #7dd3fc; }
+    .vbtn.on.p2 { background: #fb923c; border-color: #fdba74; }
+    .click-banner {
+      margin-top: 10px; padding: 9px 12px; border-radius: 11px;
+      background: var(--in); border: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      font-size: 13px; font-weight: 700; min-height: 40px;
+    }
+    .click-banner.active-p1 { border-color: rgba(56,189,248,.65); background: rgba(56,189,248,.14); color: #e0f2fe; }
+    .click-banner.active-p2 { border-color: rgba(251,146,60,.65); background: rgba(251,146,60,.14); color: #ffedd5; }
+    .click-history {
+      margin-top: 6px; display: flex; gap: 5px; flex-wrap: wrap; min-height: 24px; align-items: center;
+    }
+    .hist-chip {
+      font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px;
+      background: rgba(148,163,184,.14); color: #cbd5e1;
+    }
+    .hist-chip.latest { background: rgba(56,189,248,.22); color: #7dd3fc; }
+    .hist-chip.latest.p2 { background: rgba(251,146,60,.22); color: #fdba74; }
+
+    /* Keyboard Key Customizer Modal */
+    .overlay {
+      position: fixed; inset: 0; background: rgba(3,6,15,.82); backdrop-filter: blur(10px);
+      display: grid; place-items: center; padding: 16px; z-index: 90;
+    }
+    .modal {
+      width: 100%; max-width: 620px; max-height: 90vh; overflow-y: auto;
+      background: #0f172a; border: 1px solid rgba(148,163,184,.28); border-radius: 20px; padding: 20px;
+      box-shadow: 0 24px 64px rgba(0,0,0,.65);
+    }
+    .km-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin: 14px 0; }
+    .km-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      background: var(--in); border: 1px solid var(--border); border-radius: 11px; padding: 8px 11px;
+    }
+    .km-lbl { font-size: 13px; font-weight: 600; color: #cbd5e1; }
+    .km-key-btn {
+      min-width: 86px; padding: 6px 10px; border-radius: 8px; border: 1px solid rgba(56,189,248,.35);
+      background: rgba(56,189,248,.12); color: #7dd3fc; font-family: ui-monospace, monospace;
+      font-weight: 700; font-size: 12.5px; cursor: pointer; text-align: center;
+    }
+    .km-key-btn.listening {
+      border-color: #fbbf24; background: rgba(251,191,36,.22); color: #fde68a;
+    }
+    .km-presets { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+    @media (max-width: 640px) { .km-grid { grid-template-columns: 1fr; } }
+
+    /* QR Sidebar */
+    .seg { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; background: var(--in); padding: 4px; border-radius: 12px; border: 1px solid var(--border); margin-bottom: 10px; }
+    .seg button { border: 0; background: transparent; color: var(--muted); font-size: 12px; font-weight: 700; padding: 7px; border-radius: 8px; cursor: pointer; }
+    .seg button.active { background: rgba(56,189,248,.22); color: #e0f2fe; }
+    .qr-box { background: #fff; border-radius: 14px; padding: 12px; display: grid; place-items: center; min-height: 220px; margin: 10px 0; }
+    .qr-box svg { width: 100%; max-width: 215px; height: auto; display: block; }
+    .url-code {
+      display: block; background: var(--in); border: 1px solid var(--border); border-radius: 10px;
+      padding: 8px 10px; font-size: 11.5px; color: #7dd3fc; word-break: break-all; text-align: center;
+    }
+    .muted { color: var(--muted); }
+    .small { font-size: 12.5px; line-height: 1.45; }
+    .hidden { display: none !important; }
+    @media (max-width: 980px) {
+      .grid, .players-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="logo">🎮</div>
+        <div>
+          <div class="title">DualPad PC</div>
+          <div class="sub" id="vigem-status">Detecting ViGEmBus driver...</div>
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <span id="vigem-pill" class="pill">Checking...</span>
+        <button id="btn-swap" class="btn primary">⇄ Swap P1 ↔ P2</button>
+      </div>
+    </header>
+
+    <main class="grid">
+      <!-- Left: 2 Player Controller Cards -->
+      <section class="players-grid" id="players-wrap"></section>
+
+      <!-- Right: QR Code Panel (Connect Phone OR Install APK) -->
+      <aside class="card">
+        <div class="seg" id="qr-tab-seg">
+          <button data-tab="connect" class="active">Scan in DualPad App</button>
+          <button data-tab="apk">Install APK</button>
+        </div>
+
+        <div id="qr-slot-wrap" class="field" style="margin-top:0;margin-bottom:8px">
+          <label for="sel-qr-slot">Connect QR Slot</label>
+          <select id="sel-qr-slot">
+            <option value="0" selected>Auto-Assign (Phone 1 → P1, Phone 2 → P2)</option>
+            <option value="1">Force Player 1</option>
+            <option value="2">Force Player 2</option>
+          </select>
+        </div>
+
+        <p id="qr-desc" class="muted small" style="margin:0">
+          Open <strong>DualPad</strong> on your Android phone and tap <strong>Scan QR</strong> to connect instantly over Wi-Fi (UDP &lt;3ms).
+        </p>
+
+        <div id="qr-box" class="qr-box"><span class="muted small">Loading QR...</span></div>
+        <code id="qr-text" class="url-code">...</code>
+
+        <div id="iface-wrap" class="field hidden">
+          <label for="sel-iface">Wi-Fi Adapter</label>
+          <select id="sel-iface"></select>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Keyboard Key Customizer Modal -->
+  <div id="km-modal" class="overlay hidden">
+    <div class="modal">
+      <div class="head" style="margin-bottom:6px">
+        <h2 id="km-title">Customize Keyboard Keys — Player 1</h2>
+        <button class="btn" onclick="closeKeyMapper()">✕</button>
+      </div>
+      <p class="muted small" style="margin:0 0 12px">
+        Click any button below, then press the PC keyboard key you want (press <strong>Delete</strong> to unbind, <strong>Esc</strong> to cancel). Saved automatically!
+      </p>
+      <div class="km-presets">
+        <button class="btn" onclick="applyKmPreset('wasd')">Preset: WASD (P1)</button>
+        <button class="btn" onclick="applyKmPreset('arrows')">Preset: Arrows + Numpad (P2)</button>
+        <button class="btn" onclick="applyKmPreset('fifa')">Preset: FIFA / PES</button>
+        <button class="btn" onclick="applyKmPreset('blur')">Preset: Blur Racing</button>
+      </div>
+      <div id="km-grid" class="km-grid"></div>
+      <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px">
+        <button class="btn" onclick="closeKeyMapper()">Cancel</button>
+        <button class="btn primary" onclick="saveKeyMapper()">Save Keyboard Keys</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let info = null;
+    let qrTab = 'connect';
+    let playersData = [];
+
+    const PS_LABELS = { a: '×', b: '○', x: '□', y: '△', l1: 'L1', r1: 'R1', l2: 'L2', r2: 'R2', l3: 'L3', r3: 'R3', st: 'OPT', bk: 'SHR', gd: 'HOME' };
+    const XB_LABELS = { a: 'A', b: 'B', x: 'X', y: 'Y', l1: 'LB', r1: 'RB', l2: 'LT', r2: 'RT', l3: 'LS', r3: 'RS', st: 'START', bk: 'BACK', gd: 'XBOX' };
+    const prevPressed = { 1: new Set(), 2: new Set() };
+    const clickHistory = { 1: [], 2: [] };
+
+    function getActiveInputs(r, style) {
+      const L = style === 'xbox' ? XB_LABELS : PS_LABELS;
+      const list = [];
+      const b = r.buttons;
+      if (b & 1) list.push('D-Up');
+      if (b & 2) list.push('D-Down');
+      if (b & 4) list.push('D-Left');
+      if (b & 8) list.push('D-Right');
+      if (b & 4096) list.push(L.a);
+      if (b & 8192) list.push(L.b);
+      if (b & 16384) list.push(L.x);
+      if (b & 32768) list.push(L.y);
+      if (b & 256) list.push(L.l1);
+      if (b & 512) list.push(L.r1);
+      if (b & 64) list.push(L.l3);
+      if (b & 128) list.push(L.r3);
+      if (b & 16) list.push(L.st);
+      if (b & 32) list.push(L.bk);
+      if (b & 1024) list.push(L.gd);
+      if (r.leftTrigger > 40) list.push(`${L.l2} (${Math.round(r.leftTrigger / 2.55)}%)`);
+      if (r.rightTrigger > 40) list.push(`${L.r2} (${Math.round(r.rightTrigger / 2.55)}%)`);
+      if (Math.abs(r.thumbLx) > 6000 || Math.abs(r.thumbLy) > 6000) list.push('L-Stick');
+      if (Math.abs(r.thumbRx) > 6000 || Math.abs(r.thumbRy) > 6000) list.push('R-Stick');
+      return list;
+    }
+
+    function buildPlayerCard(slot) {
+      const idx = slot - 1;
+      const accent = slot === 1 ? 'p1' : 'p2';
+      return `
+        <div class="card" id="p-card-${slot}">
+          <div class="head">
+            <h2>Player ${slot} ${slot === 1 ? '🔵' : '🟠'}</h2>
+            <span class="pill ${accent}" id="p-badge-${slot}">Waiting for phone</span>
+          </div>
+
+          <div class="pad-viz">
+            <div class="stick-box" title="Left Stick">
+              <div class="stick-dot ${slot === 2 ? 'p2-dot' : ''}" id="p-ls-${slot}"></div>
+            </div>
+            <div class="center-viz">
+              <div class="trig-row">
+                <div class="trig-track" title="L2"><div class="trig-fill" id="p-lt-${slot}"></div></div>
+                <div class="trig-track" title="R2"><div class="trig-fill" id="p-rt-${slot}"></div></div>
+              </div>
+              <div class="btns-grid" id="p-btns-${slot}">
+                <span class="vbtn" data-bit="1">↑</span>
+                <span class="vbtn" data-bit="2">↓</span>
+                <span class="vbtn" data-bit="4">←</span>
+                <span class="vbtn" data-bit="8">→</span>
+                <span class="vbtn" data-bit="4096" data-lbl="a">×</span>
+                <span class="vbtn" data-bit="8192" data-lbl="b">○</span>
+                <span class="vbtn" data-bit="16384" data-lbl="x">□</span>
+                <span class="vbtn" data-bit="32768" data-lbl="y">△</span>
+                <span class="vbtn" data-bit="256" data-lbl="l1">L1</span>
+                <span class="vbtn" data-bit="512" data-lbl="r1">R1</span>
+                <span class="vbtn" data-bit="64" data-lbl="l3">L3</span>
+                <span class="vbtn" data-bit="128" data-lbl="r3">R3</span>
+                <span class="vbtn" data-bit="16" data-lbl="st">OPT</span>
+                <span class="vbtn" data-bit="32" data-lbl="bk">SHR</span>
+                <span class="vbtn" data-bit="1024" data-lbl="gd">HOME</span>
+              </div>
+            </div>
+            <div class="stick-box" title="Right Stick">
+              <div class="stick-dot ${slot === 2 ? 'p2-dot' : ''}" id="p-rs-${slot}"></div>
+            </div>
+          </div>
+
+          <div class="click-banner" id="p-banner-${slot}">
+            <span id="p-pressed-${slot}" class="muted">Press any button on phone...</span>
+            <span id="p-last-${slot}" class="small muted"></span>
+          </div>
+          <div class="click-history" id="p-hist-${slot}"></div>
+
+          <div class="field">
+            <label>Output Mode</label>
+            <select id="p-mode-${slot}" onchange="updatePlayer(${slot}, { outputMode: this.value })">
+              <option value="xbox">Xbox 360 Controller (ViGEmBus — Blur, FIFA, PES)</option>
+              <option value="keyboard">Keyboard Emulation (${slot === 1 ? 'WASD + J/K/L/I' : 'Arrows + Numpad'})</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label>Phone Button Style</label>
+            <select id="p-style-${slot}" onchange="updatePlayer(${slot}, { style: this.value })">
+              <option value="ps">PlayStation (△ ○ × □)</option>
+              <option value="xbox">Xbox (Y B A X)</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label><span>Stick Deadzone</span><span id="p-dz-val-${slot}">12%</span></label>
+            <input id="p-dz-${slot}" type="range" min="0" max="35" value="12"
+              oninput="$('p-dz-val-${slot}').textContent = this.value + '%'"
+              onchange="updatePlayer(${slot}, { deadzone: Number(this.value) / 100 })" />
+          </div>
+
+          <label class="toggle">
+            <span>Game Rumble Vibration</span>
+            <input id="p-rumble-${slot}" type="checkbox" checked onchange="updatePlayer(${slot}, { rumbleEnabled: this.checked })" />
+          </label>
+
+          <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
+            <button class="btn" style="flex:1" onclick="openKeyMapper(${slot})">⌨ Customize Keys</button>
+            <button class="btn" style="flex:1" onclick="testRumble(${slot})">📳 Vibration</button>
+            <button class="btn danger" onclick="disconnectPlayer(${slot})">Disconnect</button>
+          </div>
+        </div>
+      `;
+    }
+
+    $('players-wrap').innerHTML = buildPlayerCard(1) + buildPlayerCard(2);
+
+    function applyState(payload) {
+      $('vigem-status').textContent = payload.vigemStatus;
+      $('vigem-pill').textContent = payload.vigemAvailable ? 'ViGEmBus Active' : 'Keyboard Only';
+      $('vigem-pill').className = payload.vigemAvailable ? 'pill green' : 'pill';
+
+      playersData = payload.players || [];
+      for (const p of playersData) {
+        const s = p.slot;
+        const card = $(`p-card-${s}`);
+        card.className = `card${p.connected ? (s === 1 ? ' p1-live' : ' p2-live') : ''}`;
+
+        const badge = $(`p-badge-${s}`);
+        if (p.connected) {
+          const eng = p.virtualPlugged ? 'Xbox 360' : 'Keyboard';
+          badge.textContent = `● ${p.addr} · ${eng} (${p.packetsPerSec} Hz)`;
+          badge.className = 'pill green';
+        } else {
+          badge.textContent = 'Waiting for phone';
+          badge.className = `pill p${s}`;
+        }
+
+        const modeSel = $(`p-mode-${s}`);
+        if (document.activeElement !== modeSel) modeSel.value = p.settings.outputMode;
+        const styleSel = $(`p-style-${s}`);
+        if (document.activeElement !== styleSel) styleSel.value = p.settings.style;
+        $(`p-rumble-${s}`).checked = !!p.settings.rumbleEnabled;
+
+        // Update live stick dots & triggers
+        const r = p.report;
+        const lx = (r.thumbLx / 32767) * 20;
+        const ly = -(r.thumbLy / 32767) * 20;
+        const rx = (r.thumbRx / 32767) * 20;
+        const ry = -(r.thumbRy / 32767) * 20;
+        $(`p-ls-${s}`).style.transform = `translate(calc(-50% + ${lx}px), calc(-50% + ${ly}px))`;
+        $(`p-rs-${s}`).style.transform = `translate(calc(-50% + ${rx}px), calc(-50% + ${ry}px))`;
+        $(`p-lt-${s}`).style.width = `${Math.round((r.leftTrigger / 255) * 100)}%`;
+        $(`p-rt-${s}`).style.width = `${Math.round((r.rightTrigger / 255) * 100)}%`;
+
+        const labels = p.settings.style === 'xbox' ? XB_LABELS : PS_LABELS;
+        $(`p-btns-${s}`).querySelectorAll('.vbtn').forEach(el => {
+          const bit = Number(el.dataset.bit);
+          const on = (r.buttons & bit) !== 0;
+          el.classList.toggle('on', on);
+          el.classList.toggle('p2', s === 2);
+          if (el.dataset.lbl) el.textContent = labels[el.dataset.lbl];
+        });
+
+        // Live pressed banner + recent button click history
+        const active = getActiveInputs(r, p.settings.style);
+        const nowSet = new Set(active.map(x => x.split(' ')[0]));
+        for (const name of nowSet) {
+          if (!prevPressed[s].has(name) && name !== 'L-Stick' && name !== 'R-Stick') {
+            clickHistory[s].unshift(name);
+            if (clickHistory[s].length > 8) clickHistory[s].pop();
+          }
+        }
+        prevPressed[s] = nowSet;
+
+        const banner = $(`p-banner-${s}`);
+        const pressedEl = $(`p-pressed-${s}`);
+        const lastEl = $(`p-last-${s}`);
+        if (active.length > 0) {
+          banner.className = `click-banner active-p${s}`;
+          pressedEl.className = '';
+          pressedEl.textContent = 'Clicked: ' + active.join(' + ');
+        } else {
+          banner.className = 'click-banner';
+          pressedEl.className = 'muted';
+          pressedEl.textContent = p.connected ? 'Idle — press any button on phone' : 'Waiting for phone...';
+        }
+        lastEl.textContent = clickHistory[s][0] ? `Last: ${clickHistory[s][0]}` : '';
+
+        const histEl = $(`p-hist-${s}`);
+        histEl.innerHTML = clickHistory[s]
+          .map((h, i) => `<span class="hist-chip${i === 0 ? ` latest p${s}` : ''}">${h}</span>`)
+          .join('');
+      }
+    }
+
+    async function refreshQr() {
+      if (!info) return;
+      let targetText = '';
+      if (qrTab === 'apk') {
+        $('qr-slot-wrap').classList.add('hidden');
+        targetText = info.apkUrl;
+        $('qr-desc').innerHTML = info.apkAvailable
+          ? 'Scan with your Android phone camera to download &amp; install <strong>DualPad.apk</strong> over Wi-Fi!'
+          : 'DualPad.apk not built yet.';
+      } else {
+        $('qr-slot-wrap').classList.remove('hidden');
+        const slot = $('sel-qr-slot').value;
+        targetText = `dualpad://${info.activeIp}:${info.udpPort}?slot=${slot}&http=${info.httpPort}`;
+        $('qr-desc').innerHTML = 'Open <strong>DualPad</strong> on your Android phone and tap <strong>Scan QR</strong> to connect over Wi-Fi (&lt;3 ms UDP).';
+      }
+      $('qr-text').textContent = targetText;
+      const svg = await fetch(`/api/qr?text=${encodeURIComponent(targetText)}&size=215`).then(r => r.text());
+      $('qr-box').innerHTML = svg;
+    }
+
+    async function loadInfo() {
+      info = await fetch('/api/info').then(r => r.json());
+      applyState(info);
+      const sel = $('sel-iface');
+      if (info.interfaces.length > 1) {
+        $('iface-wrap').classList.remove('hidden');
+        sel.innerHTML = '';
+        for (const i of info.interfaces) {
+          const opt = document.createElement('option');
+          opt.value = i.address;
+          opt.textContent = `${i.name} (${i.address})`;
+          if (i.address === info.activeIp) opt.selected = true;
+          sel.appendChild(opt);
+        }
+      }
+      await refreshQr();
+    }
+
+    window.updatePlayer = async (slot, patch) => {
+      await fetch(`/api/players/${slot}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch)
+      });
+    };
+
+    window.testRumble = (slot) => fetch(`/api/players/${slot}/rumble`, { method: 'POST' });
+    window.disconnectPlayer = (slot) => fetch(`/api/players/${slot}/disconnect`, { method: 'POST' });
+
+    // --- Interactive Keyboard Key Customizer ---
+    let kmSlot = 1;
+    let kmDraft = {};
+    let kmListeningField = null;
+
+    const KM_FIELDS = [
+      ['up', 'Up / Stick ↑'], ['down', 'Down / Stick ↓'],
+      ['left', 'Left / Stick ←'], ['right', 'Right / Stick →'],
+      ['a', '× / A'], ['b', '○ / B'],
+      ['x', '□ / X'], ['y', '△ / Y'],
+      ['l1', 'L1 / LB'], ['r1', 'R1 / RB'],
+      ['l2', 'L2 / LT'], ['r2', 'R2 / RT'],
+      ['l3', 'L3 / LS'], ['r3', 'R3 / RS'],
+      ['start', 'OPT / START'], ['back', 'SHR / BACK']
+    ];
+
+    const KM_PRESETS = {
+      wasd: { up:'W', down:'S', left:'A', right:'D', a:'Space', b:'K', x:'J', y:'I', l1:'Q', r1:'E', l2:'LShift', r2:'L', l3:'Z', r3:'X', start:'Enter', back:'Tab' },
+      arrows: { up:'Up', down:'Down', left:'Left', right:'Right', a:'Numpad1', b:'Numpad2', x:'Numpad4', y:'Numpad5', l1:'Numpad7', r1:'Numpad9', l2:'Numpad0', r2:'Numpad3', l3:'Numpad6', r3:'Numpad8', start:'NumpadEnter', back:'Backspace' },
+      fifa: { up:'Up', down:'Down', left:'Left', right:'Right', a:'S', b:'D', x:'A', y:'W', l1:'Q', r1:'E', l2:'C', r2:'LShift', l3:'Z', r3:'X', start:'Esc', back:'Tab' },
+      blur: { up:'W', down:'S', left:'A', right:'D', a:'Space', b:'LShift', x:'LCtrl', y:'E', l1:'Q', r1:'R', l2:'S', r2:'W', l3:'F', r3:'C', start:'Esc', back:'Tab' }
+    };
+
+    function mapDomKeyToName(e) {
+      if (e.code === 'Space') return 'Space';
+      if (e.code === 'Enter') return 'Enter';
+      if (e.code === 'NumpadEnter') return 'NumpadEnter';
+      if (e.code === 'ShiftLeft') return 'LShift';
+      if (e.code === 'ShiftRight') return 'RShift';
+      if (e.code === 'ControlLeft') return 'LCtrl';
+      if (e.code === 'ControlRight') return 'RCtrl';
+      if (e.code === 'AltLeft') return 'LAlt';
+      if (e.code === 'AltRight') return 'RAlt';
+      if (e.code === 'ArrowUp') return 'Up';
+      if (e.code === 'ArrowDown') return 'Down';
+      if (e.code === 'ArrowLeft') return 'Left';
+      if (e.code === 'ArrowRight') return 'Right';
+      if (e.code && e.code.startsWith('Key')) return e.code.slice(3).toUpperCase();
+      if (e.code && e.code.startsWith('Digit')) return e.code.slice(5);
+      if (e.code && e.code.startsWith('Numpad')) return e.code;
+      if (/^F\d{1,2}$/.test(e.key)) return e.key;
+      if (e.key === 'Tab') return 'Tab';
+      if (e.key === 'Backspace') return 'Backspace';
+      return e.key.length === 1 ? e.key.toUpperCase() : e.code;
+    }
+
+    function renderKmGrid() {
+      const grid = $('km-grid');
+      grid.innerHTML = KM_FIELDS.map(([k, lbl]) => {
+        const val = kmDraft[k] || 'Unbound';
+        const active = kmListeningField === k;
+        return `
+          <div class="km-row">
+            <span class="km-lbl">${lbl}</span>
+            <button type="button" class="km-key-btn${active ? ' listening' : ''}" onclick="listenKmField('${k}')">
+              ${active ? 'Press key...' : val}
+            </button>
+          </div>`;
+      }).join('');
+    }
+
+    window.openKeyMapper = (slot) => {
+      kmSlot = slot;
+      kmListeningField = null;
+      const p = playersData.find(x => x.slot === slot);
+      kmDraft = { ...(p?.settings?.keyMap || (slot === 1 ? KM_PRESETS.wasd : KM_PRESETS.arrows)) };
+      $('km-title').textContent = `Customize Keyboard Keys — Player ${slot}`;
+      renderKmGrid();
+      $('km-modal').classList.remove('hidden');
+    };
+
+    window.closeKeyMapper = () => {
+      kmListeningField = null;
+      $('km-modal').classList.add('hidden');
+    };
+
+    window.listenKmField = (field) => {
+      kmListeningField = field;
+      renderKmGrid();
+    };
+
+    window.applyKmPreset = (name) => {
+      kmDraft = { ...KM_PRESETS[name] };
+      kmListeningField = null;
+      renderKmGrid();
+    };
+
+    window.saveKeyMapper = async () => {
+      kmListeningField = null;
+      await updatePlayer(kmSlot, { keyMap: kmDraft, outputMode: 'keyboard' });
+      closeKeyMapper();
+    };
+
+    window.addEventListener('keydown', (e) => {
+      if (!kmListeningField) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === 'Escape') {
+        kmListeningField = null;
+      } else if (e.key === 'Delete') {
+        kmDraft[kmListeningField] = '';
+        kmListeningField = null;
+      } else {
+        kmDraft[kmListeningField] = mapDomKeyToName(e);
+        kmListeningField = null;
+      }
+      renderKmGrid();
+    });
+
+    $('btn-swap').onclick = () => fetch('/api/swap', { method: 'POST' });
+    $('sel-qr-slot').onchange = refreshQr;
+    $('sel-iface').onchange = async (e) => {
+      await fetch('/api/network', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ selectedIp: e.target.value })
+      });
+      await loadInfo();
+    };
+
+    $('qr-tab-seg').onclick = (e) => {
+      const btn = e.target.closest('button');
+      if (!btn) return;
+      qrTab = btn.dataset.tab;
+      document.querySelectorAll('#qr-tab-seg button').forEach(b => b.classList.toggle('active', b === btn));
+      refreshQr();
+    };
+
+    function connectWs() {
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const ws = new WebSocket(`${proto}//${location.host}/ws`);
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.event === 'state' && msg.payload) applyState(msg.payload);
+        } catch {}
+      };
+      ws.onclose = () => setTimeout(connectWs, 1500);
+    }
+
+    loadInfo();
+    connectWs();
+  </script>
+</body>
+</html>
