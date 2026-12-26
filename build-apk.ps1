@@ -1,21 +1,23 @@
 $ErrorActionPreference = 'Stop'
 
-$jdk = 'C:\Program Files\Java\jdk-21'
-$sdk = 'C:\Android\Sdk'
+$jdk = if ($env:JAVA_HOME) { $env:JAVA_HOME } elseif (Test-Path 'C:\Program Files\Java\jdk-21') { 'C:\Program Files\Java\jdk-21' } else { Split-Path (Split-Path (Get-Command javac.exe).Source) }
+$sdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } elseif ($env:ANDROID_SDK_ROOT) { $env:ANDROID_SDK_ROOT } else { 'C:\Android\Sdk' }
 $bt = "$sdk\build-tools\35.0.0"
 $androidJar = "$sdk\platforms\android-34\android.jar"
-$zxingJar = 'C:\Android\libs\zxing-core-3.5.3.jar'
-$keystore = 'C:\Android\dualpad.jks'
+$zxingJar = if ($env:ZXING_JAR) { $env:ZXING_JAR } else { 'C:\Android\libs\zxing-core-3.5.3.jar' }
+$keystore = if ($env:DUALPAD_KEYSTORE) { $env:DUALPAD_KEYSTORE } elseif (Test-Path 'C:\Android\dualpad.jks') { 'C:\Android\dualpad.jks' } else { Join-Path $PSScriptRoot 'dualpad.jks' }
+$ksPass = if ($env:DUALPAD_KEYSTORE_PASS) { $env:DUALPAD_KEYSTORE_PASS } else { 'dualpad123' }
 
 $env:JAVA_HOME = $jdk
 $env:PATH = "$jdk\bin;$bt;$env:PATH"
 
 $projDir = $PSScriptRoot
-$work = 'C:\Android\build-dualpad'
+$tempRoot = if ($env:TEMP -and ($env:TEMP -notmatch '[^\x00-\x7F]')) { $env:TEMP } else { Join-Path $env:SystemDrive 'Temp' }
+$work = Join-Path $tempRoot 'build-dualpad'
 if (Test-Path $work) { Remove-Item -Recurse -Force $work }
 New-Item -ItemType Directory -Force "$work\gen", "$work\classes", "$work\dex" | Out-Null
 
-# Copy Android project into pure ASCII path for aapt2/d8 safety
+# Copy Android project into pure ASCII temp path for aapt2/d8 safety
 Copy-Item -Recurse -Force "$projDir\android\*" $work
 
 Push-Location $work
@@ -47,16 +49,16 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'zipalign failed' }
 
   if (-not (Test-Path $keystore)) {
-    Write-Host 'Creating signing keystore...'
+    Write-Host "Creating signing keystore at $keystore..."
     & "$jdk\bin\keytool.exe" -genkeypair -v -keystore $keystore -alias dualpad `
       -keyalg RSA -keysize 2048 -validity 10000 `
-      -storepass dualpad123 -keypass dualpad123 `
+      -storepass $ksPass -keypass $ksPass `
       -dname "CN=DualPad, OU=Personal, O=DualPad, L=Local, ST=Local, C=US"
     if ($LASTEXITCODE -ne 0) { throw 'keytool failed' }
   }
 
   Write-Host '[6/6] Signing & verifying DualPad.apk...'
-  & "$bt\apksigner.bat" sign --ks $keystore --ks-pass pass:dualpad123 --ks-key-alias dualpad --out DualPad.apk aligned.apk
+  & "$bt\apksigner.bat" sign --ks $keystore --ks-pass "pass:$ksPass" --ks-key-alias dualpad --out DualPad.apk aligned.apk
   if ($LASTEXITCODE -ne 0) { throw 'apksigner sign failed' }
 
   & "$bt\apksigner.bat" verify DualPad.apk

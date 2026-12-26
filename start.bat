@@ -4,9 +4,14 @@ cd /d "%~dp0"
 if not exist "dualpad-pc.exe" (
   echo Building DualPad PC...
   cd pc
-  set "PATH=%USERPROFILE%\.cargo\bin;C:\gcc\bin;%PATH%"
+  set "PATH=%USERPROFILE%\.cargo\bin;%PATH%"
+  if exist "C:\gcc\bin" set "PATH=C:\gcc\bin;%PATH%"
   cargo build --release
-  copy /Y "C:\Users\pc\.cargo-target\dualpad-pc\release\dualpad-pc.exe" "..\dualpad-pc.exe" >nul
+  if exist "target\release\dualpad-pc.exe" (
+    copy /Y "target\release\dualpad-pc.exe" "..\dualpad-pc.exe" >nul
+  ) else if exist "%USERPROFILE%\.cargo-target\dualpad-pc\release\dualpad-pc.exe" (
+    copy /Y "%USERPROFILE%\.cargo-target\dualpad-pc\release\dualpad-pc.exe" "..\dualpad-pc.exe" >nul
+  )
   cd ..
 )
 echo Starting DualPad PC Hub...

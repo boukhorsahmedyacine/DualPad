@@ -1,0 +1,17 @@
+# Rust build artifacts & local cargo config
+pc/target/
+pc/.cargo/config.toml
+**/*.rs.bk
+
+# Local runtime user settings
+dualpad_settings.json
+
+# Android build intermediates & keystores
+android/build/
+*.jks
+*.keystore
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.log
