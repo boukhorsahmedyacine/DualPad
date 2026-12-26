@@ -32,7 +32,7 @@ jobs:
       - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
         with:
           node-version: "22"
-      - name: Dashboard tests
+      - name: Dashboard & package-discovery tests
         run: node --test pc/tests/dashboard.test.mjs
 
   rust-windows:
@@ -51,12 +51,77 @@ jobs:
       - name: Release build (Windows)
         working-directory: pc
         run: cargo build --release --locked
+      - name: Stage flat Windows distribution & verify layout
+        shell: pwsh
+        run: |
+          $stage = "dist/windows"
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          Copy-Item -Force "pc/target/release/dualpad-pc.exe" "$stage/dualpad-pc.exe"
+          Copy-Item -Force "start.bat" "$stage/start.bat"
+          $items = @(Get-ChildItem -Force $stage | Select-Object -ExpandProperty Name | Sort-Object)
+          Write-Host "Staged Windows artifact contents: $($items -join ', ')"
+          if ($items -join ',' -ne 'dualpad-pc.exe,start.bat') {
+            throw "Unexpected staged Windows layout: $($items -join ', ')"
+          }
+      - name: Verify start.bat launches dualpad-pc.exe without Rust on PATH
+        shell: pwsh
+        run: |
+          $smokeDir = Join-Path $env:RUNNER_TEMP "dualpad-win-smoke"
+          $cfgDir = Join-Path $env:RUNNER_TEMP "dualpad-cfg-smoke"
+          Remove-Item -Recurse -Force $smokeDir, $cfgDir -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force $smokeDir, $cfgDir | Out-Null
+          Copy-Item -Force "dist/windows/dualpad-pc.exe" "$smokeDir/dualpad-pc.exe"
+          Copy-Item -Force "dist/windows/start.bat" "$smokeDir/start.bat"
+
+          $origPath = $env:PATH
+          $filtered = ($origPath -split ';') | Where-Object {
+            $_ -and ($_ -notmatch '\.cargo') -and (-not (Test-Path (Join-Path $_ 'cargo.exe')))
+          }
+          $env:PATH = $filtered -join ';'
+          if (Get-Command cargo -ErrorAction SilentlyContinue) {
+            throw "cargo is still present on PATH in launcher smoke test"
+          }
+
+          $env:NO_WINDOW = "1"
+          $env:HTTP_PORT = "13459"
+          $env:UDP_PORT = "13460"
+          $env:APK_PORT = "13461"
+          $env:DUALPAD_CONFIG_DIR = $cfgDir
+
+          $proc = $null
+          try {
+            $proc = Start-Process -FilePath "cmd.exe" -ArgumentList @('/c', 'start.bat') -WorkingDirectory $smokeDir -PassThru -WindowStyle Hidden
+            $ok = $false
+            for ($i = 0; $i -lt 40; $i++) {
+              Start-Sleep -Milliseconds 250
+              try {
+                $resp = Invoke-RestMethod -Uri "http://127.0.0.1:13459/api/info" -TimeoutSec 2
+                if ($resp.version -eq "1.1.0") {
+                  Write-Host "Launcher smoke test OK: version=$($resp.version) vigem=$($resp.vigemAvailable)"
+                  $ok = $true
+                  break
+                }
+              } catch {}
+            }
+            if (-not $ok) {
+              throw "start.bat did not serve http://127.0.0.1:13459/api/info with version 1.1.0"
+            }
+          } finally {
+            $env:PATH = $origPath
+            Get-CimInstance Win32_Process -Filter "Name='dualpad-pc.exe'" -ErrorAction SilentlyContinue |
+              Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($smokeDir, [System.StringComparison]::OrdinalIgnoreCase) } |
+              ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+            if ($proc -and -not $proc.HasExited) {
+              Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            }
+            Start-Sleep -Milliseconds 300
+            Remove-Item -Recurse -Force $smokeDir, $cfgDir -ErrorAction SilentlyContinue
+          }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dualpad-pc-windows-x64
-          path: |
-            pc/target/release/dualpad-pc.exe
-            start.bat
+          path: dist/windows/
+          if-no-files-found: error
 
   android:
     runs-on: ubuntu-24.04
@@ -83,12 +148,70 @@ jobs:
             src/com/dualpad/controller/MultiTouchState.java \
             src/com/dualpad/controller/MotionSteerLogic.java \
             src/com/dualpad/controller/TxScheduler.java \
+            src/com/dualpad/controller/UdpGamepadClient.java \
             test/com/dualpad/controller/DualPadUnitTests.java
           java -cp "build/test:/usr/share/java/junit4.jar:/usr/share/java/hamcrest-core.jar" \
             org.junit.runner.JUnitCore com.dualpad.controller.DualPadUnitTests
-      - name: Build & verify unsigned APK
-        run: bash scripts/build-apk.sh --unsigned --out dist/DualPad-v1.1.0-unsigned.apk
+      - name: Build & verify unsigned APK (production signing input)
+        run: bash scripts/build-apk.sh --unsigned --out dist/unsigned/DualPad-v1.1.0-unsigned.apk
+      - name: Build & verify dev-signed testing APK
+        run: bash scripts/build-apk.sh --dev-sign --out dist/DualPad-v1.1.0/android/DualPad.apk
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dualpad-android-unsigned
-          path: dist/DualPad-v1.1.0-unsigned.apk
+          path: dist/unsigned/DualPad-v1.1.0-unsigned.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dualpad-android-dev-signed
+          path: dist/DualPad-v1.1.0/android/DualPad.apk
+          if-no-files-found: error
+
+  package-verify:
+    needs: [rust-linux, rust-windows, android]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Ensure Android Build Tools 35.0.0
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0" >/dev/null
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: dualpad-pc-windows-x64
+          path: staged-win
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: dualpad-android-dev-signed
+          path: staged-apk
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: dualpad-android-unsigned
+          path: staged-unsigned
+      - name: Assert Windows artifact is flat (adjacent exe & launcher)
+        run: |
+          ls -la staged-win
+          test -f staged-win/dualpad-pc.exe
+          test -f staged-win/start.bat
+          test ! -d staged-win/pc
+      - name: Assemble & verify DualPad-v1.1.0 testing bundle
+        run: |
+          bash scripts/package-dist.sh \
+            --win-exe staged-win/dualpad-pc.exe \
+            --dev-apk staged-apk/DualPad.apk \
+            --unsigned-apk staged-unsigned/DualPad-v1.1.0-unsigned.apk
+          test -f dist/DualPad-v1.1.0/windows/dualpad-pc.exe
+          test -f dist/DualPad-v1.1.0/windows/start.bat
+          test -f dist/DualPad-v1.1.0/android/DualPad.apk
+          test -d dist/DualPad-v1.1.0/docs
+          test -f dist/DualPad-v1.1.0/SHA256SUMS.txt
+          test -f dist/unsigned/DualPad-v1.1.0-unsigned.apk
+          find dist/DualPad-v1.1.0 -maxdepth 3 | sort
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: DualPad-v1.1.0-testing-bundle
+          path: dist/DualPad-v1.1.0/
+          if-no-files-found: error
