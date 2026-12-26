@@ -3,15 +3,28 @@ pc/target/
 pc/.cargo/config.toml
 **/*.rs.bk
 
-# Local runtime user settings
+# Prebuilt release binaries & distribution bundles
+dualpad-pc.exe
+DualPad.apk
+dist/
+*.apk
+*.idsig
+
+# Local runtime user settings & pairing credentials
 dualpad_settings.json
+dualpad_settings.json*
+dualpad_devices.json
+dualpad_devices.json*
 
 # Android build intermediates & keystores
 android/build/
+android/out/
 *.jks
 *.keystore
 
-# OS / editor noise
+# IDE / OS noise
+.vscode/
+.idea/
 .DS_Store
 Thumbs.db
 *.log
