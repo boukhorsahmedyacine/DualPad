@@ -957,6 +957,7 @@
       try {
         await apiPost('/api/network', { selectedIp: e.target.value });
         await loadInfo();
+        generateQrInvite().catch(() => {});
       } catch {}
     };
 

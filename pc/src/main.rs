@@ -1,4 +1,4 @@
-use dualpad_pc::config::{legacy_settings_path, resolve_config_dir};
+use dualpad_pc::config::{legacy_settings_path, resolve_apk_path, resolve_config_dir};
 use dualpad_pc::http::{build_admin_router, build_apk_router};
 #[cfg(not(windows))]
 use dualpad_pc::keyboard::NoopKeyboardBackend;
@@ -7,41 +7,11 @@ use dualpad_pc::keyboard::WinKeyboardBackend;
 use dualpad_pc::session::AppState;
 use dualpad_pc::vigem::create_default_output;
 use std::net::SocketAddr;
+#[cfg(windows)]
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::{TcpListener, UdpSocket};
-
-fn resolve_apk_path() -> Option<PathBuf> {
-    let mut candidates = Vec::new();
-    if let Ok(env_path) = std::env::var("DUALPAD_APK_PATH") {
-        let trimmed = env_path.trim();
-        if !trimmed.is_empty() {
-            candidates.push(PathBuf::from(trimmed));
-        }
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("DualPad.apk"));
-            if let Some(parent) = dir.parent() {
-                candidates.push(parent.join("DualPad.apk"));
-                candidates.push(parent.join("android").join("DualPad.apk"));
-            }
-        }
-    }
-    candidates.push(PathBuf::from("DualPad.apk"));
-    candidates.push(PathBuf::from("../DualPad.apk"));
-    candidates.push(PathBuf::from("android/DualPad.apk"));
-    candidates.push(PathBuf::from("dist/DualPad-v1.1.0/android/DualPad.apk"));
-
-    candidates.into_iter().find(|p| {
-        p.is_file()
-            && p.extension()
-                .and_then(|e| e.to_str())
-                .map(|e| e.eq_ignore_ascii_case("apk"))
-                .unwrap_or(false)
-    })
-}
 
 fn launch_desktop_window(port: u16) {
     let url = format!("http://127.0.0.1:{port}");

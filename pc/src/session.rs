@@ -24,6 +24,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use subtle::ConstantTimeEq;
 use tokio::net::UdpSocket;
 use tokio::sync::broadcast;
 
@@ -37,6 +38,7 @@ pub const RATE_LIMIT_WINDOW: Duration = Duration::from_secs(60);
 pub const RATE_LIMIT_MAX_ATTEMPTS: usize = 10;
 pub const MAX_QR_INVITES: usize = 8;
 pub const MAX_PENDING_APPROVALS: usize = 8;
+pub const MAX_APPROVED_CACHE: usize = 16;
 pub const MAX_MANUAL_FAILURES: u32 = 5;
 pub const APK_SHARE_DURATION: Duration = Duration::from_secs(600);
 
@@ -156,6 +158,7 @@ pub struct ActiveSession {
 
 struct PlayerSlot {
     session: Option<ActiveSession>,
+    output_gen: u64,
     settings: PlayerSettings,
     compiled_map: CompiledKeyMap,
     report: GamepadReport,
@@ -175,6 +178,7 @@ impl PlayerSlot {
         let compiled_map = settings.key_map.compile();
         Self {
             session: None,
+            output_gen: 1,
             settings,
             compiled_map,
             report: GamepadReport::default(),
@@ -212,6 +216,7 @@ struct PendingApproval {
     pref_slot: u8,
     initial_style: u8,
     client_nonce: [u8; 16],
+    req_tag: [u8; 16],
     auth_key: [u8; 32],
     expires_at: Instant,
 }
@@ -219,6 +224,7 @@ struct PendingApproval {
 struct ApprovedCacheEntry {
     device_id: [u8; 16],
     client_nonce: [u8; 16],
+    req_tag: [u8; 16],
     packet: [u8; crate::protocol::PAIR_ACK_LEN],
     expires_at: Instant,
 }
@@ -666,6 +672,35 @@ impl AppState {
         self.config_writer.save_devices(snapshot);
     }
 
+    fn cache_approved_ack(
+        &self,
+        now: Instant,
+        device_id: [u8; 16],
+        client_nonce: [u8; 16],
+        req_tag: [u8; 16],
+        packet: [u8; crate::protocol::PAIR_ACK_LEN],
+    ) {
+        let mut p = self.pairing.lock().unwrap();
+        p.approved_cache.retain(|e| e.expires_at > now);
+        p.approved_cache
+            .retain(|e| !(e.device_id == device_id && e.client_nonce == client_nonce));
+        while p.approved_cache.len() >= MAX_APPROVED_CACHE {
+            p.approved_cache.remove(0);
+        }
+        p.approved_cache.push(ApprovedCacheEntry {
+            device_id,
+            client_nonce,
+            req_tag,
+            packet,
+            expires_at: now + APPROVED_CACHE_TTL,
+        });
+    }
+
+    fn purge_approved_cache_for_device(&self, device_id: &[u8; 16]) {
+        let mut p = self.pairing.lock().unwrap();
+        p.approved_cache.retain(|e| &e.device_id != device_id);
+    }
+
     #[allow(clippy::type_complexity)]
     pub fn apply_player_patch(
         &self,
@@ -674,8 +709,8 @@ impl AppState {
     ) -> Result<
         (
             Option<(SocketAddr, [u8; crate::protocol::STATUS_EVENT_LEN])>,
-            bool,
-            bool,
+            Option<u64>,
+            Option<u64>,
         ),
         String,
     > {
@@ -683,8 +718,8 @@ impl AppState {
             return Err("Slot must be 1 or 2".to_string());
         }
         let idx = slot - 1;
-        let mut need_unplug = false;
-        let mut need_plug = false;
+        let mut need_unplug: Option<u64> = None;
+        let mut need_plug: Option<u64> = None;
         let mut style_notify: Option<(SocketAddr, [u8; crate::protocol::STATUS_EVENT_LEN])> = None;
 
         {
@@ -724,10 +759,11 @@ impl AppState {
                 }
             }
             if mode_changed {
+                p.output_gen = p.output_gen.wrapping_add(1);
                 if candidate.output_mode == "xbox" && p.session.is_some() {
-                    need_plug = true;
+                    need_plug = Some(p.output_gen);
                 } else if candidate.output_mode == "keyboard" {
-                    need_unplug = true;
+                    need_unplug = Some(p.output_gen);
                 }
             }
 
@@ -784,12 +820,12 @@ impl AppState {
     ) -> Result<(), String> {
         let (notify, need_plug, need_unplug) = self.apply_player_patch(slot, patch)?;
         let idx = slot - 1;
-        if need_unplug {
-            let _ = self.vigem.submit_report(idx, GamepadReport::default());
-            if let Err(e) = self.vigem.unplug(idx) {
+        if let Some(gen) = need_unplug {
+            if let Err(e) = self.vigem.unplug_generation(idx, gen) {
                 self.set_slot_error(idx, e);
             }
-        } else if need_plug {
+        } else if let Some(gen) = need_plug {
+            let _ = self.vigem.begin_generation(idx, gen);
             if let Err(e) = self.vigem.plug_in(idx) {
                 self.set_slot_error(idx, e);
             }
@@ -816,8 +852,10 @@ impl AppState {
         keyboard: &Mutex<SharedKeyboardState>,
         idx: usize,
         new_conn_state: &str,
-    ) -> Option<ActiveSession> {
+    ) -> (Option<ActiveSession>, u64) {
         let removed = guard[idx].session.take();
+        guard[idx].output_gen = guard[idx].output_gen.wrapping_add(1);
+        let gen = guard[idx].output_gen;
         guard[idx].report = GamepadReport::default();
         guard[idx].input_stale = false;
         guard[idx].rumble_active = false;
@@ -827,7 +865,7 @@ impl AppState {
         if let Ok(mut kb) = keyboard.lock() {
             let _ = kb.release_slot(idx);
         }
-        removed
+        (removed, gen)
     }
 
     pub async fn disconnect_slot(&self, slot: usize, notice_reason: u8) -> Result<(), String> {
@@ -835,12 +873,14 @@ impl AppState {
             return Err("Slot must be 1 or 2".to_string());
         }
         let idx = slot - 1;
-        let removed = {
+        let (removed, gen) = {
             let mut g = self.slots.lock().unwrap();
             Self::clear_slot_locked(&mut g, &self.keyboard, idx, "disconnected")
         };
-        let _ = self.vigem.submit_report(idx, GamepadReport::default());
-        if let Err(e) = self.vigem.unplug(idx) {
+        if let Some(ref s) = removed {
+            self.purge_approved_cache_for_device(&s.device_id);
+        }
+        if let Err(e) = self.vigem.unplug_generation(idx, gen) {
             self.set_slot_error(idx, e);
         }
         if let Some(mut s) = removed {
@@ -865,6 +905,11 @@ impl AppState {
         let lower = device_id_hex.trim().to_ascii_lowercase();
         let existed = {
             let mut p = self.pairing.lock().unwrap();
+            if let Ok(bytes) = hex::decode(&lower) {
+                if let Ok(arr) = <[u8; 16]>::try_from(bytes.as_slice()) {
+                    p.approved_cache.retain(|e| e.device_id != arr);
+                }
+            }
             p.paired_devices.remove(&lower).is_some()
         };
         if !existed {
@@ -895,6 +940,8 @@ impl AppState {
         let (reconcile, notifies) = {
             let mut g = self.slots.lock().unwrap();
             // 1. Neutralize both outputs & release shared keyboard state
+            g[0].output_gen = g[0].output_gen.wrapping_add(1);
+            g[1].output_gen = g[1].output_gen.wrapping_add(1);
             g[0].report = GamepadReport::default();
             g[1].report = GamepadReport::default();
             g[0].input_stale = false;
@@ -922,11 +969,14 @@ impl AppState {
                 "waiting".to_string()
             };
 
-            let mut reconcile = [false; 2];
+            let mut reconcile = [(0u64, false); 2];
             let mut notifies = Vec::new();
             let mut dev_updates = Vec::new();
             for (idx, slot) in g.iter_mut().enumerate() {
-                reconcile[idx] = slot.session.is_some() && slot.settings.output_mode == "xbox";
+                reconcile[idx] = (
+                    slot.output_gen,
+                    slot.session.is_some() && slot.settings.output_mode == "xbox",
+                );
                 if let Some(s) = slot.session.as_mut() {
                     s.server_seq = s.server_seq.wrapping_add(1);
                     let pkt = encode_status_event(
@@ -957,14 +1007,14 @@ impl AppState {
         };
         self.persist_devices_snapshot();
 
-        // 3. Reconcile ViGEm virtual controllers outside locks
-        for (idx, want_plug) in reconcile.into_iter().enumerate() {
-            let _ = self.vigem.submit_report(idx, GamepadReport::default());
+        // 3. Reconcile ViGEm virtual controllers outside locks with generation preemption
+        for (idx, (gen, want_plug)) in reconcile.into_iter().enumerate() {
             if want_plug {
+                let _ = self.vigem.neutralize(idx, gen);
                 if let Err(e) = self.vigem.plug_in(idx) {
                     self.set_slot_error(idx, e);
                 }
-            } else if let Err(e) = self.vigem.unplug(idx) {
+            } else if let Err(e) = self.vigem.unplug_generation(idx, gen) {
                 self.set_slot_error(idx, e);
             }
         }
@@ -1074,17 +1124,13 @@ impl AppState {
         let (ack_pkt, plug_slot) =
             self.finalize_pairing(&req, approval.from, &approval.auth_key, true, true)?;
         // Cache approved ack briefly for UDP retry resilience.
-        {
-            let mut p = self.pairing.lock().unwrap();
-            let now = Instant::now();
-            p.approved_cache.retain(|e| e.expires_at > now);
-            p.approved_cache.push(ApprovedCacheEntry {
-                device_id: approval.device_id,
-                client_nonce: approval.client_nonce,
-                packet: ack_pkt,
-                expires_at: now + APPROVED_CACHE_TTL,
-            });
-        }
+        self.cache_approved_ack(
+            Instant::now(),
+            approval.device_id,
+            approval.client_nonce,
+            approval.req_tag,
+            ack_pkt,
+        );
         if let Some(idx) = plug_slot {
             if let Err(e) = self.vigem.plug_in(idx) {
                 self.set_slot_error(idx, e);
@@ -1142,7 +1188,7 @@ impl AppState {
             None
         };
 
-        let (assigned_idx, effective_style, need_plug, old_slot_to_unplug) = {
+        let (assigned_idx, target_gen, effective_style, need_plug, old_slot_to_unplug) = {
             let mut g = self.slots.lock().unwrap();
             let same_device_slot = (0..2).find(|&i| {
                 g[i].session
@@ -1182,12 +1228,15 @@ impl AppState {
             let mut old_unplug = None;
             if let Some(prev_idx) = same_device_slot {
                 if prev_idx != target_idx {
-                    Self::clear_slot_locked(&mut g, &self.keyboard, prev_idx, "waiting");
-                    old_unplug = Some(prev_idx);
+                    let (_, old_gen) =
+                        Self::clear_slot_locked(&mut g, &self.keyboard, prev_idx, "waiting");
+                    old_unplug = Some((prev_idx, old_gen));
                 }
             }
 
             let slot = &mut g[target_idx];
+            slot.output_gen = slot.output_gen.wrapping_add(1);
+            let target_gen = slot.output_gen;
             if let Ok(mut kb) = self.keyboard.lock() {
                 let _ = kb.release_slot(target_idx);
             }
@@ -1230,13 +1279,19 @@ impl AppState {
             if respect_initial_style {
                 self.persist_settings_snapshot(&g);
             }
-            (target_idx, effective_style, need_plug, old_unplug)
+            (
+                target_idx,
+                target_gen,
+                effective_style,
+                need_plug,
+                old_unplug,
+            )
         };
 
-        if let Some(old_idx) = old_slot_to_unplug {
-            let _ = self.vigem.submit_report(old_idx, GamepadReport::default());
-            let _ = self.vigem.unplug(old_idx);
+        if let Some((old_idx, old_gen)) = old_slot_to_unplug {
+            let _ = self.vigem.unplug_generation(old_idx, old_gen);
         }
+        let _ = self.vigem.begin_generation(assigned_idx, target_gen);
 
         // Persist device identity & device_key for future authorized reconnects.
         {
@@ -1379,21 +1434,27 @@ impl AppState {
         let Ok(req) = parse_pair_req_unverified(buf) else {
             return;
         };
+        let Ok(req_tag) = <[u8; 16]>::try_from(&buf[64..80]) else {
+            return;
+        };
 
-        // Check cached approved manual ACK first (retry resilience without eating rate-limit budget).
-        if req.pair_mode == PAIR_MODE_MANUAL {
-            let cached = {
-                let mut p = self.pairing.lock().unwrap();
-                p.approved_cache.retain(|e| e.expires_at > now);
-                p.approved_cache
-                    .iter()
-                    .find(|e| e.device_id == req.device_id && e.client_nonce == req.client_nonce)
-                    .map(|e| e.packet)
-            };
-            if let Some(pkt) = cached {
-                let _ = self.udp_socket.send_to(&pkt, from).await;
-                return;
-            }
+        // Idempotent retry cache across QR, Manual, and Reconnect modes: requires exact
+        // device_id, client_nonce, and constant-time request MAC tag match before bypassing rate-limit/invite checks.
+        let cached = {
+            let mut p = self.pairing.lock().unwrap();
+            p.approved_cache.retain(|e| e.expires_at > now);
+            p.approved_cache
+                .iter()
+                .find(|e| {
+                    e.device_id == req.device_id
+                        && e.client_nonce == req.client_nonce
+                        && bool::from(e.req_tag.ct_eq(&req_tag))
+                })
+                .map(|e| e.packet)
+        };
+        if let Some(pkt) = cached {
+            let _ = self.udp_socket.send_to(&pkt, from).await;
+            return;
         }
 
         if !self.check_rate_limit(from.ip(), now) {
@@ -1441,6 +1502,13 @@ impl AppState {
                 adjusted.pref_slot = slot_pref;
                 match self.finalize_pairing(&adjusted, from, &secret, true, true) {
                     Ok((ack_pkt, plug_slot)) => {
+                        self.cache_approved_ack(
+                            now,
+                            adjusted.device_id,
+                            adjusted.client_nonce,
+                            req_tag,
+                            ack_pkt,
+                        );
                         if let Some(idx) = plug_slot {
                             if let Err(e) = self.vigem.plug_in(idx) {
                                 self.set_slot_error(idx, e);
@@ -1506,6 +1574,7 @@ impl AppState {
                         if let Some(v) = p.pending_approvals.get_mut(&k) {
                             v.from = from;
                             v.client_nonce = req.client_nonce;
+                            v.req_tag = req_tag;
                             v.pref_slot = req.pref_slot;
                             v.initial_style = req.initial_style;
                             v.auth_key = auth_key;
@@ -1530,6 +1599,7 @@ impl AppState {
                                 pref_slot: req.pref_slot,
                                 initial_style: req.initial_style,
                                 client_nonce: req.client_nonce,
+                                req_tag,
                                 auth_key,
                                 expires_at: now + PENDING_APPROVAL_TTL,
                             },
@@ -1590,6 +1660,13 @@ impl AppState {
                 };
                 match self.finalize_pairing(&req, from, &dev_key, false, false) {
                     Ok((ack_pkt, plug_slot)) => {
+                        self.cache_approved_ack(
+                            now,
+                            req.device_id,
+                            req.client_nonce,
+                            req_tag,
+                            ack_pkt,
+                        );
                         if let Some(idx) = plug_slot {
                             if let Err(e) = self.vigem.plug_in(idx) {
                                 self.set_slot_error(idx, e);
@@ -1619,7 +1696,7 @@ impl AppState {
             return;
         };
         let now = Instant::now();
-        let mut submit_xbox: Option<(usize, GamepadReport)> = None;
+        let mut submit_xbox: Option<(usize, u64, bool, GamepadReport)> = None;
         let should_broadcast: bool;
 
         {
@@ -1676,7 +1753,9 @@ impl AppState {
             slot.packets_this_sec += 1;
 
             if slot.settings.output_mode == "xbox" {
-                submit_xbox = Some((idx, report));
+                let need_plug = !self.vigem.is_plugged(idx)
+                    && !matches!(slot.controller_state, ControllerReadyState::Initializing);
+                submit_xbox = Some((idx, slot.output_gen, need_plug, report));
             } else if let Ok(mut kb) = self.keyboard.lock() {
                 if let Err(e) = kb.apply_report(idx, &report, &slot.compiled_map, dz) {
                     slot.last_error = Some(e);
@@ -1685,13 +1764,13 @@ impl AppState {
             should_broadcast = btn_changed;
         }
 
-        if let Some((idx, report)) = submit_xbox {
-            if !self.vigem.is_plugged(idx) {
+        if let Some((idx, gen, need_plug, report)) = submit_xbox {
+            if need_plug {
                 if let Err(e) = self.vigem.plug_in(idx) {
                     self.set_slot_error(idx, e);
                 }
             }
-            if let Err(e) = self.vigem.submit_report(idx, report) {
+            if let Err(e) = self.vigem.submit_report_for_generation(idx, gen, report) {
                 self.set_slot_error(idx, e);
             }
         }
@@ -1752,7 +1831,7 @@ impl AppState {
         let Ok((_, session_id)) = peek_session_id(buf) else {
             return;
         };
-        let removed_idx = {
+        let (removed_idx, gen, dev_id) = {
             let mut g = self.slots.lock().unwrap();
             let Some(idx) = (0..2).find(|&i| {
                 g[i].session
@@ -1771,13 +1850,13 @@ impl AppState {
             } else {
                 "paused"
             };
-            Self::clear_slot_locked(&mut g, &self.keyboard, idx, new_state);
-            idx
+            let (removed, gen) = Self::clear_slot_locked(&mut g, &self.keyboard, idx, new_state);
+            (idx, gen, removed.map(|s| s.device_id))
         };
-        let _ = self
-            .vigem
-            .submit_report(removed_idx, GamepadReport::default());
-        let _ = self.vigem.unplug(removed_idx);
+        if let Some(did) = dev_id {
+            self.purge_approved_cache_for_device(&did);
+        }
+        let _ = self.vigem.unplug_generation(removed_idx, gen);
         self.broadcast_state();
     }
 
@@ -1839,10 +1918,15 @@ impl AppState {
     pub async fn tick_watchdog(&self, now: Instant, roll_hz: bool) {
         let mut any_connected = false;
         let mut state_changed = false;
-        let mut stale_slots: Vec<(usize, SocketAddr, [u8; crate::protocol::STATUS_EVENT_LEN])> =
-            Vec::new();
+        let mut stale_slots: Vec<(
+            usize,
+            u64,
+            SocketAddr,
+            [u8; crate::protocol::STATUS_EVENT_LEN],
+        )> = Vec::new();
         let mut expired_slots: Vec<(
             usize,
+            u64,
             SocketAddr,
             [u8; crate::protocol::DISCONNECT_NOTICE_LEN],
         )> = Vec::new();
@@ -1852,9 +1936,9 @@ impl AppState {
             for idx in 0..2 {
                 if let Some(sess) = g[idx].session.as_ref() {
                     if now.duration_since(sess.last_activity_at) > self.session_timeout {
-                        if let Some(mut s) =
-                            Self::clear_slot_locked(&mut g, &self.keyboard, idx, "disconnected")
-                        {
+                        let (removed, gen) =
+                            Self::clear_slot_locked(&mut g, &self.keyboard, idx, "disconnected");
+                        if let Some(mut s) = removed {
                             s.server_seq = s.server_seq.wrapping_add(1);
                             let notice = encode_disconnect_notice(
                                 &DisconnectNoticePacket {
@@ -1864,7 +1948,7 @@ impl AppState {
                                 },
                                 &s.session_key,
                             );
-                            expired_slots.push((idx, s.addr, notice));
+                            expired_slots.push((idx, gen, s.addr, notice));
                             state_changed = true;
                         }
                     } else {
@@ -1872,6 +1956,8 @@ impl AppState {
                         if !g[idx].input_stale
                             && now.duration_since(sess.last_input_at) > self.input_freshness_timeout
                         {
+                            g[idx].output_gen = g[idx].output_gen.wrapping_add(1);
+                            let gen = g[idx].output_gen;
                             g[idx].input_stale = true;
                             g[idx].report = GamepadReport::default();
                             g[idx].rumble_active = false;
@@ -1893,7 +1979,7 @@ impl AppState {
                                 },
                                 &s_mut.session_key,
                             );
-                            stale_slots.push((idx, s_mut.addr, pkt));
+                            stale_slots.push((idx, gen, s_mut.addr, pkt));
                             state_changed = true;
                         }
                     }
@@ -1920,13 +2006,12 @@ impl AppState {
             }
         }
 
-        for (idx, addr, pkt) in stale_slots {
-            let _ = self.vigem.submit_report(idx, GamepadReport::default());
+        for (idx, gen, addr, pkt) in stale_slots {
+            let _ = self.vigem.neutralize(idx, gen);
             let _ = self.udp_socket.send_to(&pkt, addr).await;
         }
-        for (idx, addr, notice) in expired_slots {
-            let _ = self.vigem.submit_report(idx, GamepadReport::default());
-            let _ = self.vigem.unplug(idx);
+        for (idx, gen, addr, notice) in expired_slots {
+            let _ = self.vigem.unplug_generation(idx, gen);
             let _ = self.udp_socket.send_to(&notice, addr).await;
         }
 
@@ -1946,9 +2031,9 @@ impl AppState {
         {
             let mut g = self.slots.lock().unwrap();
             for idx in 0..2 {
-                if let Some(mut s) =
-                    Self::clear_slot_locked(&mut g, &self.keyboard, idx, "disconnected")
-                {
+                let (removed, _) =
+                    Self::clear_slot_locked(&mut g, &self.keyboard, idx, "disconnected");
+                if let Some(mut s) = removed {
                     s.server_seq = s.server_seq.wrapping_add(1);
                     let pkt = encode_disconnect_notice(
                         &DisconnectNoticePacket {

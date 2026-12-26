@@ -747,3 +747,336 @@ async fn rumble_callback_from_os_thread_sends_status_event() {
 
     h.state.shutdown().await;
 }
+
+#[tokio::test]
+async fn duplicate_pair_req_is_idempotent_for_qr_and_reconnect_and_purged_on_forget() {
+    let h = Harness::new(true).await;
+    let c1 = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let inv = h.state.create_qr_invite(1);
+    let k_b64 = inv
+        .qr_uri
+        .split("&k=")
+        .nth(1)
+        .unwrap()
+        .split('&')
+        .next()
+        .unwrap();
+    let secret: [u8; 32] = URL_SAFE_NO_PAD.decode(k_b64).unwrap().try_into().unwrap();
+    let inv_id = u64::from_str_radix(&inv.invite_id, 16).unwrap();
+    let dev_id = [42; 16];
+    let c_nonce = [43; 16];
+
+    let qr_req = encode_pair_req(
+        &PairReq {
+            pair_mode: PAIR_MODE_QR,
+            pref_slot: 1,
+            initial_style: STYLE_XBOX,
+            flags: 0,
+            invite_id: inv_id,
+            device_id: dev_id,
+            client_nonce: c_nonce,
+            device_name: "PhoneA".into(),
+        },
+        &secret,
+    );
+
+    // Send original QR PAIR_REQ and duplicate retry (simulating UDP loss of first ACK).
+    h.state
+        .handle_udp_packet(&qr_req, c1.local_addr().unwrap())
+        .await;
+    let mut buf = [0u8; 256];
+    let (n1, _) = c1.recv_from(&mut buf).await.unwrap();
+    let ack1 = decode_pair_ack(&buf[..n1], &secret).unwrap();
+    assert_eq!(ack1.status, PairStatus::Ok);
+
+    h.state
+        .handle_udp_packet(&qr_req, c1.local_addr().unwrap())
+        .await;
+    let (n2, _) = c1.recv_from(&mut buf).await.unwrap();
+    let ack2 = decode_pair_ack(&buf[..n2], &secret).unwrap();
+    assert_eq!(ack2.status, PairStatus::Ok);
+    assert_eq!(ack2.session_id, ack1.session_id);
+
+    // Same QR invite with a DIFFERENT client nonce or device must still be rejected.
+    let qr_other = encode_pair_req(
+        &PairReq {
+            pair_mode: PAIR_MODE_QR,
+            pref_slot: 1,
+            initial_style: STYLE_PS,
+            flags: 0,
+            invite_id: inv_id,
+            device_id: [99; 16],
+            client_nonce: [98; 16],
+            device_name: "Intruder".into(),
+        },
+        &secret,
+    );
+    h.state
+        .handle_udp_packet(&qr_other, c1.local_addr().unwrap())
+        .await;
+    let (n3, _) = c1.recv_from(&mut buf).await.unwrap();
+    assert_eq!(n3, dualpad_pc::protocol::PAIR_ACK_LEN);
+    assert_eq!(buf[3], dualpad_pc::protocol::MSG_PAIR_ACK);
+    assert_eq!(buf[4], PairStatus::ErrInvalidInvite as u8);
+    assert_eq!(&buf[96..104], &[98u8; 8]);
+
+    let dev_key = unwrap_key(
+        b"dualpad-v1.1-wrap-dev:",
+        &secret,
+        &c_nonce,
+        &ack1.server_nonce,
+        &ack1.wrapped_device_key,
+    );
+
+    // Duplicate RECONNECT PAIR_REQ is also idempotent and keeps the same session_id.
+    let reconn_req = encode_pair_req(
+        &PairReq {
+            pair_mode: PAIR_MODE_RECONNECT,
+            pref_slot: 0,
+            initial_style: STYLE_XBOX,
+            flags: 0,
+            invite_id: 0,
+            device_id: dev_id,
+            client_nonce: [55; 16],
+            device_name: "PhoneA".into(),
+        },
+        &dev_key,
+    );
+    h.state
+        .handle_udp_packet(&reconn_req, c1.local_addr().unwrap())
+        .await;
+    let (rn1, _) = c1.recv_from(&mut buf).await.unwrap();
+    let rack1 = decode_pair_ack(&buf[..rn1], &dev_key).unwrap();
+    assert_eq!(rack1.status, PairStatus::Ok);
+
+    h.state
+        .handle_udp_packet(&reconn_req, c1.local_addr().unwrap())
+        .await;
+    let (rn2, _) = c1.recv_from(&mut buf).await.unwrap();
+    let rack2 = decode_pair_ack(&buf[..rn2], &dev_key).unwrap();
+    assert_eq!(rack2.status, PairStatus::Ok);
+    assert_eq!(rack2.session_id, rack1.session_id);
+
+    // Forgetting device purges cached ACKs so replaying the old QR/reconnect request fails.
+    h.state.forget_device(&hex::encode(dev_id)).await.unwrap();
+    let _ = c1.recv_from(&mut buf).await.unwrap(); // drain forget notice 1
+    let _ = c1.recv_from(&mut buf).await.unwrap(); // drain forget notice 2
+
+    h.state
+        .handle_udp_packet(&reconn_req, c1.local_addr().unwrap())
+        .await;
+    let (rn3, _) = c1.recv_from(&mut buf).await.unwrap();
+    assert_eq!(buf[3], dualpad_pc::protocol::MSG_PAIR_ACK);
+    assert_eq!(buf[4], PairStatus::ErrUnauthorized as u8);
+    let _ = rn3;
+    assert!(!h.state.snapshot_players()[0].connected);
+
+    h.state.shutdown().await;
+}
+
+struct DelayedSlotBackend {
+    gate: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    log: Arc<Mutex<[Vec<GamepadReport>; 2]>>,
+}
+
+impl dualpad_pc::vigem::SlotBackend for DelayedSlotBackend {
+    type Ctx = ();
+
+    fn create_slot_ctx(&self, _slot: usize) -> Result<Self::Ctx, String> {
+        Ok(())
+    }
+
+    fn plug_in(&self, _slot: usize, _ctx: &mut Self::Ctx) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn unplug(&self, _slot: usize, _ctx: &mut Self::Ctx) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn submit_report(
+        &self,
+        slot: usize,
+        _ctx: &mut Self::Ctx,
+        report: GamepadReport,
+    ) -> Result<(), String> {
+        let (lock, cvar) = &*self.gate;
+        let mut open = lock.lock().unwrap();
+        while !*open {
+            open = cvar.wait(open).unwrap();
+        }
+        self.log.lock().unwrap()[slot].push(report);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn delayed_vigem_swap_and_disconnect_never_leak_stale_reports() {
+    let gate = Arc::new((std::sync::Mutex::new(true), std::sync::Condvar::new()));
+    let log = Arc::new(Mutex::new([Vec::new(), Vec::new()]));
+    let backend = Arc::new(DelayedSlotBackend {
+        gate: gate.clone(),
+        log: log.clone(),
+    });
+    let vigem = Arc::new(dualpad_pc::vigem::QueuedVigemManager::new(backend));
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("dualpad-qint-{nanos}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let udp_port = sock.local_addr().unwrap().port();
+    let state = AppState::new(
+        0,
+        udp_port,
+        0,
+        dir.clone(),
+        None,
+        None,
+        vigem.clone(),
+        Box::new(RecordingKb {
+            events: Arc::new(Mutex::new(Vec::new())),
+        }),
+        sock,
+    );
+
+    let c1 = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let c2 = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+
+    // Pair P1 & P2 via QR
+    let pair = |pref_slot: u8, id: u8, sock: UdpSocket| {
+        let st = state.clone();
+        async move {
+            let inv = st.create_qr_invite(pref_slot);
+            let k_b64 = inv
+                .qr_uri
+                .split("&k=")
+                .nth(1)
+                .unwrap()
+                .split('&')
+                .next()
+                .unwrap();
+            let secret: [u8; 32] = URL_SAFE_NO_PAD.decode(k_b64).unwrap().try_into().unwrap();
+            let inv_id = u64::from_str_radix(&inv.invite_id, 16).unwrap();
+            let c_nonce = [id.wrapping_add(10); 16];
+            let req = encode_pair_req(
+                &PairReq {
+                    pair_mode: PAIR_MODE_QR,
+                    pref_slot,
+                    initial_style: STYLE_XBOX,
+                    flags: 0,
+                    invite_id: inv_id,
+                    device_id: [id; 16],
+                    client_nonce: c_nonce,
+                    device_name: format!("P{id}"),
+                },
+                &secret,
+            );
+            st.handle_udp_packet(&req, sock.local_addr().unwrap()).await;
+            let mut buf = [0u8; 256];
+            let (n, _) = sock.recv_from(&mut buf).await.unwrap();
+            let ack = decode_pair_ack(&buf[..n], &secret).unwrap();
+            let s_key = unwrap_key(
+                b"dualpad-v1.1-wrap-sess:",
+                &secret,
+                &c_nonce,
+                &ack.server_nonce,
+                &ack.wrapped_session_key,
+            );
+            (ack.session_id, s_key, sock)
+        }
+    };
+
+    let (s1, k1, c1) = pair(1, 1, c1).await;
+    let (s2, k2, c2) = pair(2, 2, c2).await;
+    assert!(vigem.wait_idle(0, Duration::from_secs(2)));
+    assert!(vigem.wait_idle(1, Duration::from_secs(2)));
+
+    // Close gate so queued reports pile up while swapping & disconnecting.
+    *gate.0.lock().unwrap() = false;
+    let p1_hold = encode_input_report(
+        &InputReportPacket {
+            session_id: s1,
+            seq: 1,
+            buttons: 0x1000,
+            left_trigger: 0,
+            right_trigger: 0,
+            thumb_lx: 0,
+            thumb_ly: 0,
+            thumb_rx: 0,
+            thumb_ry: 0,
+            report_flags: 0,
+        },
+        &k1,
+    );
+    state
+        .handle_udp_packet(&p1_hold, c1.local_addr().unwrap())
+        .await;
+    let p2_hold = encode_input_report(
+        &InputReportPacket {
+            session_id: s2,
+            seq: 1,
+            buttons: 0x2000,
+            left_trigger: 0,
+            right_trigger: 0,
+            thumb_lx: 0,
+            thumb_ly: 0,
+            thumb_rx: 0,
+            thumb_ry: 0,
+            report_flags: 0,
+        },
+        &k2,
+    );
+    state
+        .handle_udp_packet(&p2_hold, c2.local_addr().unwrap())
+        .await;
+
+    // Swap preempts pending reports on both slots and neutralizes both.
+    state.swap_players().await.unwrap();
+    // Now P2's session sends fresh input to slot 0 (index 0) and P1's session is disconnected from slot 2.
+    let p2_new = encode_input_report(
+        &InputReportPacket {
+            session_id: s2,
+            seq: 2,
+            buttons: 0x4000,
+            left_trigger: 0,
+            right_trigger: 0,
+            thumb_lx: 0,
+            thumb_ly: 0,
+            thumb_rx: 0,
+            thumb_ry: 0,
+            report_flags: 0,
+        },
+        &k2,
+    );
+    state
+        .handle_udp_packet(&p2_new, c2.local_addr().unwrap())
+        .await;
+    state
+        .disconnect_slot(2, NOTICE_MANUAL_DISCONNECT)
+        .await
+        .unwrap();
+
+    // Open gate and let workers drain.
+    {
+        let (lock, cvar) = &*gate;
+        *lock.lock().unwrap() = true;
+        cvar.notify_all();
+    }
+    assert!(vigem.wait_idle(0, Duration::from_secs(2)));
+    assert!(vigem.wait_idle(1, Duration::from_secs(2)));
+
+    let slot0_btns: Vec<u16> = log.lock().unwrap()[0].iter().map(|r| r.buttons).collect();
+    assert!(slot0_btns.contains(&0x0000));
+    assert_eq!(*slot0_btns.last().unwrap(), 0x4000);
+    assert!(!vigem.is_plugged(1));
+    assert_eq!(
+        log.lock().unwrap()[1].last(),
+        Some(&GamepadReport::default())
+    );
+
+    state.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}

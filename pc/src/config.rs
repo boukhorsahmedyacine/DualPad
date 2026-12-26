@@ -135,10 +135,111 @@ pub fn devices_path_in(dir: &Path) -> PathBuf {
     dir.join("dualpad_devices.json")
 }
 
+pub fn is_valid_apk_file(path: &Path) -> bool {
+    path.is_file()
+        && path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("apk"))
+            .unwrap_or(false)
+}
+
+fn is_unsigned_apk_name(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.to_ascii_lowercase().contains("unsigned"))
+        .unwrap_or(false)
+}
+
+/// Discover an installable DualPad APK from explicit override, executable-relative package
+/// layout (`windows/dualpad-pc.exe` + `android/DualPad.apk`), or working-directory fallbacks.
+/// Unsigned APKs are never auto-selected unless explicitly passed via `env_override`.
+pub fn resolve_apk_path_from(
+    env_override: Option<&str>,
+    exe_path: Option<&Path>,
+    cwd: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(raw) = env_override {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            let explicit = PathBuf::from(trimmed);
+            if is_valid_apk_file(&explicit) {
+                return Some(explicit);
+            }
+            return None;
+        }
+    }
+
+    const APK_NAMES: [&str; 3] = [
+        "DualPad.apk",
+        "DualPad-v1.1.0.apk",
+        "DualPad-v1.1.0-dev-signed.apk",
+    ];
+
+    let mut candidates = Vec::new();
+    if let Some(exe) = exe_path {
+        if let Some(dir) = exe.parent() {
+            for name in APK_NAMES {
+                candidates.push(dir.join(name));
+            }
+            if let Some(parent) = dir.parent() {
+                for name in APK_NAMES {
+                    candidates.push(parent.join("android").join(name));
+                }
+                for name in APK_NAMES {
+                    candidates.push(parent.join(name));
+                }
+            }
+        }
+    }
+    if let Some(cur) = cwd {
+        for name in APK_NAMES {
+            candidates.push(cur.join(name));
+        }
+        for name in APK_NAMES {
+            candidates.push(cur.join("android").join(name));
+        }
+        for name in APK_NAMES {
+            candidates.push(cur.join("..").join(name));
+        }
+        for name in APK_NAMES {
+            candidates.push(
+                cur.join("dist")
+                    .join("DualPad-v1.1.0")
+                    .join("android")
+                    .join(name),
+            );
+        }
+    }
+
+    candidates
+        .into_iter()
+        .find(|p| is_valid_apk_file(p) && !is_unsigned_apk_name(p))
+}
+
+pub fn resolve_apk_path() -> Option<PathBuf> {
+    let env_val = std::env::var("DUALPAD_APK_PATH").ok();
+    let exe = std::env::current_exe().ok();
+    let cwd = std::env::current_dir().ok();
+    resolve_apk_path_from(env_val.as_deref(), exe.as_deref(), cwd.as_deref())
+}
+
 pub fn legacy_settings_path() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?;
-    Some(dir.join("dualpad_settings.json"))
+    let exe_candidate = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.join("dualpad_settings.json")));
+    if let Some(ref p) = exe_candidate {
+        if p.exists() {
+            return exe_candidate;
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        let cwd_candidate = cwd.join("dualpad_settings.json");
+        if cwd_candidate.exists() {
+            return Some(cwd_candidate);
+        }
+    }
+    exe_candidate
 }
 
 pub fn atomic_write_file(
@@ -146,6 +247,7 @@ pub fn atomic_write_file(
     content: &[u8],
     restrict_perms: bool,
 ) -> Result<(), String> {
+    use std::io::Write;
     if let Some(parent) = target.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)
@@ -153,8 +255,14 @@ pub fn atomic_write_file(
         }
     }
     let tmp = target.with_extension("json.tmp");
-    std::fs::write(&tmp, content)
-        .map_err(|e| format!("Failed to write temp file {}: {e}", tmp.display()))?;
+    {
+        let mut f = std::fs::File::create(&tmp)
+            .map_err(|e| format!("Failed to create temp file {}: {e}", tmp.display()))?;
+        f.write_all(content)
+            .map_err(|e| format!("Failed to write temp file {}: {e}", tmp.display()))?;
+        f.sync_all()
+            .map_err(|e| format!("Failed to sync temp file {}: {e}", tmp.display()))?;
+    }
 
     #[cfg(unix)]
     if restrict_perms {
@@ -224,32 +332,69 @@ pub fn load_settings_with_migration(
         }
     }
 
-    // Attempt safe migration from legacy executable-adjacent dualpad_settings.json
+    // Attempt safe migration from legacy executable-adjacent (or cwd) dualpad_settings.json
     if let Some(leg) = legacy_path {
         if leg.exists() && leg != target {
-            if let Ok(raw) = std::fs::read_to_string(leg) {
-                if let Ok(settings) = parse_and_validate_settings(&raw, vigem_ok) {
-                    let payload = PersistedSettings {
-                        schema_version: SETTINGS_SCHEMA_VERSION,
-                        players: settings.clone(),
-                    };
-                    if let Ok(json) = serde_json::to_vec_pretty(&payload) {
-                        if let Err(e) = atomic_write_file(&target, &json, false) {
-                            return LoadResult {
-                                settings,
-                                notice: Some(format!(
-                                    "Loaded legacy settings from {} (migration write failed: {e})",
-                                    leg.display()
-                                )),
-                            };
+            match std::fs::read_to_string(leg) {
+                Ok(raw) => match parse_and_validate_settings(&raw, vigem_ok) {
+                    Ok(settings) => {
+                        let payload = PersistedSettings {
+                            schema_version: SETTINGS_SCHEMA_VERSION,
+                            players: settings.clone(),
+                        };
+                        match serde_json::to_vec_pretty(&payload) {
+                            Ok(json) => {
+                                if let Err(e) = atomic_write_file(&target, &json, false) {
+                                    return LoadResult {
+                                        settings,
+                                        notice: Some(format!(
+                                            "Loaded legacy settings from {} (migration write failed: {e})",
+                                            leg.display()
+                                        )),
+                                    };
+                                }
+                            }
+                            Err(e) => {
+                                return LoadResult {
+                                    settings,
+                                    notice: Some(format!(
+                                        "Loaded legacy settings from {} (migration serialize failed: {e})",
+                                        leg.display()
+                                    )),
+                                };
+                            }
                         }
+                        return LoadResult {
+                            settings,
+                            notice: Some(format!(
+                                "Migrated legacy v1.0 settings from {} to {} (original preserved)",
+                                leg.display(),
+                                target.display()
+                            )),
+                        };
                     }
+                    Err(e) => {
+                        return LoadResult {
+                            settings: [
+                                PlayerSettings::default_for_slot(1, vigem_ok),
+                                PlayerSettings::default_for_slot(2, vigem_ok),
+                            ],
+                            notice: Some(format!(
+                                "Skipped corrupt/invalid legacy settings at {} ({e}); original preserved and defaults loaded",
+                                leg.display()
+                            )),
+                        };
+                    }
+                },
+                Err(e) => {
                     return LoadResult {
-                        settings,
+                        settings: [
+                            PlayerSettings::default_for_slot(1, vigem_ok),
+                            PlayerSettings::default_for_slot(2, vigem_ok),
+                        ],
                         notice: Some(format!(
-                            "Migrated legacy v1.0 settings from {} to {} (original preserved)",
-                            leg.display(),
-                            target.display()
+                            "Could not read legacy settings at {} ({e}); loaded defaults",
+                            leg.display()
                         )),
                     };
                 }
@@ -479,5 +624,117 @@ mod tests {
         assert!(loaded.notice.unwrap().contains("Corrupt settings"));
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn resolve_apk_path_discovers_extracted_package_layout_without_env() {
+        let root = temp_dir("pkg-layout");
+        let win_dir = root.join("DualPad-v1.1.0").join("windows");
+        let android_dir = root.join("DualPad-v1.1.0").join("android");
+        let unrelated_cwd = root.join("unrelated-cwd");
+        std::fs::create_dir_all(&win_dir).unwrap();
+        std::fs::create_dir_all(&android_dir).unwrap();
+        std::fs::create_dir_all(&unrelated_cwd).unwrap();
+
+        let fake_exe = win_dir.join("dualpad-pc.exe");
+        std::fs::write(&fake_exe, b"exe").unwrap();
+
+        // Unsigned APK must NOT be auto-selected without DUALPAD_APK_PATH override.
+        let unsigned_apk = android_dir.join("DualPad-v1.1.0-unsigned.apk");
+        std::fs::write(&unsigned_apk, b"unsigned").unwrap();
+        assert_eq!(
+            resolve_apk_path_from(None, Some(&fake_exe), Some(&unrelated_cwd)),
+            None
+        );
+        // Explicit env override still works for testing/custom paths.
+        assert_eq!(
+            resolve_apk_path_from(
+                Some(unsigned_apk.to_str().unwrap()),
+                Some(&fake_exe),
+                Some(&unrelated_cwd)
+            ),
+            Some(unsigned_apk.clone())
+        );
+
+        // Testing package DualPad.apk in sibling android/ directory is discovered automatically.
+        let testing_apk = android_dir.join("DualPad.apk");
+        std::fs::write(&testing_apk, b"dev-signed-apk").unwrap();
+        assert_eq!(
+            resolve_apk_path_from(None, Some(&fake_exe), Some(&unrelated_cwd)),
+            Some(testing_apk.clone())
+        );
+
+        // Versioned dev-signed APK name also works if DualPad.apk is absent.
+        std::fs::remove_file(&testing_apk).unwrap();
+        let ver_apk = android_dir.join("DualPad-v1.1.0-dev-signed.apk");
+        std::fs::write(&ver_apk, b"dev-signed-ver").unwrap();
+        assert_eq!(
+            resolve_apk_path_from(None, Some(&fake_exe), Some(&unrelated_cwd)),
+            Some(ver_apk)
+        );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn legacy_migration_handles_missing_l3_r3_and_reports_corrupt_legacy_notice() {
+        let dir = temp_dir("mig-v10-min");
+        let legacy_dir = temp_dir("legacy-v10-min");
+        let legacy_file = legacy_dir.join("dualpad_settings.json");
+
+        // v1.0 schema omits schemaVersion and l3/r3 fields.
+        let legacy_raw = r#"{
+          "players": [
+            {
+              "outputMode": "keyboard",
+              "style": "xbox",
+              "deadzone": 0.18,
+              "rumbleEnabled": true,
+              "keyMap": {
+                "up": "W", "down": "S", "left": "A", "right": "D",
+                "a": "Space", "b": "K", "x": "J", "y": "I",
+                "l1": "Q", "r1": "E", "l2": "LShift", "r2": "L",
+                "start": "Enter", "back": "Tab"
+              }
+            },
+            {
+              "outputMode": "xbox",
+              "style": "ps",
+              "deadzone": 0.12,
+              "rumbleEnabled": false,
+              "keyMap": {
+                "up": "Up", "down": "Down", "left": "Left", "right": "Right",
+                "a": "Numpad1", "b": "Numpad2", "x": "Numpad4", "y": "Numpad5",
+                "l1": "Numpad7", "r1": "Numpad9", "l2": "Numpad0", "r2": "Numpad3",
+                "start": "NumpadEnter", "back": "Backspace"
+              }
+            }
+          ]
+        }"#;
+        std::fs::write(&legacy_file, legacy_raw).unwrap();
+        let loaded = load_settings_with_migration(&dir, Some(&legacy_file), true);
+        assert_eq!(loaded.settings[0].key_map.l3, "");
+        assert_eq!(loaded.settings[0].key_map.r3, "");
+        assert_eq!(loaded.settings[0].style, "xbox");
+        assert!(loaded.notice.unwrap().contains("Migrated legacy"));
+        assert_eq!(std::fs::read_to_string(&legacy_file).unwrap(), legacy_raw);
+
+        // Corrupt legacy file surfaces an explicit notice and stays untouched.
+        let dir2 = temp_dir("mig-v10-bad");
+        std::fs::write(&legacy_file, "{bad legacy json").unwrap();
+        let bad = load_settings_with_migration(&dir2, Some(&legacy_file), false);
+        assert_eq!(bad.settings[0].output_mode, "keyboard");
+        assert!(bad
+            .notice
+            .unwrap()
+            .contains("Skipped corrupt/invalid legacy"));
+        assert_eq!(
+            std::fs::read_to_string(&legacy_file).unwrap(),
+            "{bad legacy json"
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(dir2);
+        let _ = std::fs::remove_dir_all(legacy_dir);
     }
 }

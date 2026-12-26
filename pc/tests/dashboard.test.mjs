@@ -177,3 +177,84 @@ test('live admin server enforces CSRF, Host, Origin, validation, QR invite, and 
     fs.rmSync(cfgDir, { recursive: true, force: true });
   }
 });
+
+test('extracted DualPad-v1.1.0 layout discovers DualPad.apk without DUALPAD_APK_PATH and serves matching QR & SHA-256', async () => {
+  assert.ok(fs.existsSync(BIN), `Binary not built at ${BIN}`);
+  const { createHash } = await import('node:crypto');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dualpad-pkg-'));
+  const pkgDir = path.join(root, 'DualPad-v1.1.0');
+  const winDir = path.join(pkgDir, 'windows');
+  const androidDir = path.join(pkgDir, 'android');
+  const cfgDir = path.join(root, 'cfg');
+  fs.mkdirSync(winDir, { recursive: true });
+  fs.mkdirSync(androidDir, { recursive: true });
+  fs.mkdirSync(cfgDir, { recursive: true });
+
+  const binCopy = path.join(winDir, 'dualpad-pc');
+  fs.copyFileSync(BIN, binCopy);
+  fs.chmodSync(binCopy, 0o755);
+
+  const apkBytes = Buffer.from('PK\x03\x04dualpad-v1.1.0-testing-bundle-apk-bytes');
+  const apkFile = path.join(androidDir, 'DualPad.apk');
+  fs.writeFileSync(apkFile, apkBytes);
+  const expectedSha = createHash('sha256').update(apkBytes).digest('hex');
+
+  const httpPort = 13559;
+  const udpPort = 13560;
+  const apkPort = 13561;
+  const env = { ...process.env };
+  delete env.DUALPAD_APK_PATH;
+  env.NO_WINDOW = '1';
+  env.HTTP_PORT = String(httpPort);
+  env.UDP_PORT = String(udpPort);
+  env.APK_PORT = String(apkPort);
+  env.DUALPAD_CONFIG_DIR = cfgDir;
+
+  // Run from unrelated cwd (os.tmpdir()) to prove discovery relies on exe-relative layout, not cwd/env.
+  const proc = spawn(binCopy, [], {
+    cwd: os.tmpdir(),
+    env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  try {
+    await waitForServer(httpPort);
+    const html = await (await fetch(`http://127.0.0.1:${httpPort}/`)).text();
+    const token = html.match(/name="dualpad-token" content="([0-9a-f]{64})"/)[1];
+
+    const info = await (await fetch(`http://127.0.0.1:${httpPort}/api/info`)).json();
+    assert.equal(info.apkShare.apkAvailable, true, 'sibling ../android/DualPad.apk must be discovered automatically');
+    assert.equal(info.apkShare.sha256, expectedSha);
+
+    const enRes = await fetch(`http://127.0.0.1:${httpPort}/api/apk/share`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-DualPad-Token': token },
+      body: JSON.stringify({ enabled: true }),
+    });
+    assert.equal(enRes.status, 200);
+    const share = await enRes.json();
+    assert.equal(share.enabled, true);
+    assert.equal(share.sha256, expectedSha);
+
+    const parsedUrl = new URL(share.apkUrl);
+    assert.equal(parsedUrl.pathname, '/download/DualPad.apk');
+    assert.equal(Number(parsedUrl.port), apkPort);
+
+    const qrRes = await fetch(`http://127.0.0.1:${httpPort}/api/qr?text=${encodeURIComponent(share.apkUrl)}&size=215`);
+    assert.equal(qrRes.status, 200);
+    assert.ok(qrRes.headers.get('content-type').startsWith('image/svg+xml'));
+    assert.ok((await qrRes.text()).includes('<svg'));
+
+    const dlRes = await fetch(`http://127.0.0.1:${apkPort}${parsedUrl.pathname}`);
+    assert.equal(dlRes.status, 200);
+    const dlBuf = Buffer.from(await dlRes.arrayBuffer());
+    assert.deepEqual(dlBuf, apkBytes);
+
+    const shaText = (await (await fetch(`http://127.0.0.1:${apkPort}/download/DualPad.apk.sha256`)).text()).trim();
+    assert.equal(shaText, `${expectedSha}  DualPad.apk`);
+  } finally {
+    proc.kill('SIGTERM');
+    await new Promise(r => proc.once('exit', r));
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
