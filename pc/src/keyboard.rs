@@ -1,32 +1,30 @@
 use crate::vigem::GamepadReport;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::HashMap;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+pub const KEY_COUNT: usize = 16;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct KeyMap {
     pub up: String,
     pub down: String,
     pub left: String,
     pub right: String,
-    pub a: String,     // Cross
-    pub b: String,     // Circle
-    pub x: String,     // Square
-    pub y: String,     // Triangle
+    pub a: String, // Cross
+    pub b: String, // Circle
+    pub x: String, // Square
+    pub y: String, // Triangle
     pub l1: String,
     pub r1: String,
     pub l2: String,
     pub r2: String,
-    #[serde(default = "default_empty")]
+    #[serde(default)]
     pub l3: String,
-    #[serde(default = "default_empty")]
+    #[serde(default)]
     pub r3: String,
     pub start: String,
     pub back: String,
-}
-
-fn default_empty() -> String {
-    String::new()
 }
 
 impl KeyMap {
@@ -71,186 +69,639 @@ impl KeyMap {
             back: "Backspace".into(),
         }
     }
+
+    pub fn fifa_preset() -> Self {
+        Self {
+            up: "Up".into(),
+            down: "Down".into(),
+            left: "Left".into(),
+            right: "Right".into(),
+            a: "S".into(),
+            b: "D".into(),
+            x: "A".into(),
+            y: "W".into(),
+            l1: "Q".into(),
+            r1: "E".into(),
+            l2: "C".into(),
+            r2: "LShift".into(),
+            l3: "Z".into(),
+            r3: "X".into(),
+            start: "Esc".into(),
+            back: "Tab".into(),
+        }
+    }
+
+    pub fn blur_preset() -> Self {
+        Self {
+            up: "W".into(),
+            down: "S".into(),
+            left: "A".into(),
+            right: "D".into(),
+            a: "Space".into(),
+            b: "LShift".into(),
+            x: "LCtrl".into(),
+            y: "E".into(),
+            l1: "Q".into(),
+            r1: "R".into(),
+            l2: "S".into(),
+            r2: "W".into(),
+            l3: "F".into(),
+            r3: "C".into(),
+            start: "Esc".into(),
+            back: "Tab".into(),
+        }
+    }
+
+    pub fn fields(&self) -> [(&'static str, &str); KEY_COUNT] {
+        [
+            ("up", &self.up),
+            ("down", &self.down),
+            ("left", &self.left),
+            ("right", &self.right),
+            ("a", &self.a),
+            ("b", &self.b),
+            ("x", &self.x),
+            ("y", &self.y),
+            ("l1", &self.l1),
+            ("r1", &self.r1),
+            ("l3", &self.l3),
+            ("r3", &self.r3),
+            ("l2", &self.l2),
+            ("r2", &self.r2),
+            ("start", &self.start),
+            ("back", &self.back),
+        ]
+    }
+
+    pub fn compile(&self) -> CompiledKeyMap {
+        let f = self.fields();
+        let mut bindings = [None; KEY_COUNT];
+        for (i, (_, name)) in f.iter().enumerate() {
+            bindings[i] = key_name_to_binding(name);
+        }
+        CompiledKeyMap { bindings }
+    }
 }
 
-#[derive(Default)]
-pub struct KeyboardState {
-    pressed_vks: HashSet<u16>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct KeyBinding {
+    pub vk: u16,
+    pub scan_override: Option<u16>,
+    pub extended: bool,
 }
 
-pub fn key_name_to_vk(name: &str) -> Option<u16> {
-    let n = name.trim().to_uppercase();
-    if n.is_empty() || n == "NONE" || n == "UNBOUND" {
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CompiledKeyMap {
+    pub bindings: [Option<KeyBinding>; KEY_COUNT],
+}
+
+pub fn is_unbound_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("none")
+        || trimmed.eq_ignore_ascii_case("unbound")
+}
+
+pub fn is_valid_key_name(name: &str) -> bool {
+    if name.len() > 24 {
+        return false;
+    }
+    if is_unbound_name(name) {
+        return true;
+    }
+    key_name_to_binding(name).is_some()
+}
+
+pub fn key_name_to_binding(name: &str) -> Option<KeyBinding> {
+    if is_unbound_name(name) {
         return None;
     }
+    let n = name.trim().to_ascii_uppercase();
     if n.len() == 1 {
         let ch = n.chars().next()?;
         if ch.is_ascii_alphanumeric() {
-            return Some(ch as u16);
+            return Some(KeyBinding {
+                vk: ch as u16,
+                scan_override: None,
+                extended: false,
+            });
         }
     }
-    match n.as_str() {
-        "SPACE" | " " => Some(0x20),
-        "ENTER" | "RETURN" | "NUMPADENTER" => Some(0x0D),
-        "TAB" => Some(0x09),
-        "BACKSPACE" => Some(0x08),
-        "ESC" | "ESCAPE" => Some(0x1B),
-        "SHIFT" | "LSHIFT" | "SHIFTLEFT" => Some(0xA0),
-        "RSHIFT" | "SHIFTRIGHT" => Some(0xA1),
-        "CTRL" | "LCTRL" | "CONTROLLEFT" => Some(0xA2),
-        "RCTRL" | "CONTROLRIGHT" => Some(0xA3),
-        "ALT" | "LALT" | "ALTLEFT" => Some(0xA4),
-        "RALT" | "ALTRIGHT" => Some(0xA5),
-        "UP" | "ARROWUP" => Some(0x26),
-        "DOWN" | "ARROWDOWN" => Some(0x28),
-        "LEFT" | "ARROWLEFT" => Some(0x25),
-        "RIGHT" | "ARROWRIGHT" => Some(0x27),
-        "INSERT" => Some(0x2D),
-        "DELETE" => Some(0x2E),
-        "HOME" => Some(0x24),
-        "END" => Some(0x23),
-        "PAGEUP" => Some(0x21),
-        "PAGEDOWN" => Some(0x22),
-        "NUMPAD0" => Some(0x60),
-        "NUMPAD1" => Some(0x61),
-        "NUMPAD2" => Some(0x62),
-        "NUMPAD3" => Some(0x63),
-        "NUMPAD4" => Some(0x64),
-        "NUMPAD5" => Some(0x65),
-        "NUMPAD6" => Some(0x66),
-        "NUMPAD7" => Some(0x67),
-        "NUMPAD8" => Some(0x68),
-        "NUMPAD9" => Some(0x69),
-        "NUMPADADD" | "NUMPAD+" => Some(0x6B),
-        "NUMPADSUBTRACT" | "NUMPAD-" => Some(0x6D),
-        "NUMPADMULTIPLY" | "NUMPAD*" => Some(0x6A),
-        "NUMPADDIVIDE" | "NUMPAD/" => Some(0x6F),
-        "NUMPADDECIMAL" | "NUMPAD." => Some(0x6E),
-        "F1" => Some(0x70),
-        "F2" => Some(0x71),
-        "F3" => Some(0x72),
-        "F4" => Some(0x73),
-        "F5" => Some(0x74),
-        "F6" => Some(0x75),
-        "F7" => Some(0x76),
-        "F8" => Some(0x77),
-        "F9" => Some(0x78),
-        "F10" => Some(0x79),
-        "F11" => Some(0x7A),
-        "F12" => Some(0x7B),
-        ";" | "SEMICOLON" => Some(0xBA),
-        "=" | "EQUAL" => Some(0xBB),
-        "," | "COMMA" => Some(0xBC),
-        "-" | "MINUS" => Some(0xBD),
-        "." | "PERIOD" => Some(0xBE),
-        "/" | "SLASH" => Some(0xBF),
-        "`" | "BACKQUOTE" => Some(0xC0),
-        "[" | "BRACKETLEFT" => Some(0xDB),
-        "\\" | "BACKSLASH" => Some(0xDC),
-        "]" | "BRACKETRIGHT" => Some(0xDD),
-        "'" | "QUOTE" => Some(0xDE),
-        _ => None,
+    let (vk, scan_override, extended) = match n.as_str() {
+        "SPACE" | " " => (0x20, None, false),
+        "ENTER" | "RETURN" => (0x0D, None, false),
+        // NumpadEnter shares VK_RETURN with main Enter on Windows; extended scan code 0x1C distinguishes it.
+        "NUMPADENTER" => (0x0D, Some(0x1C), true),
+        "TAB" => (0x09, None, false),
+        "BACKSPACE" => (0x08, None, false),
+        "ESC" | "ESCAPE" => (0x1B, None, false),
+        "SHIFT" | "LSHIFT" | "SHIFTLEFT" => (0xA0, None, false),
+        "RSHIFT" | "SHIFTRIGHT" => (0xA1, Some(0x36), false),
+        "CTRL" | "LCTRL" | "CONTROLLEFT" => (0xA2, None, false),
+        "RCTRL" | "CONTROLRIGHT" => (0xA3, Some(0x1D), true),
+        "ALT" | "LALT" | "ALTLEFT" => (0xA4, None, false),
+        "RALT" | "ALTRIGHT" => (0xA5, Some(0x38), true),
+        // Extended navigation cluster (must carry KEYEVENTF_EXTENDEDKEY so arrows != numpad).
+        "UP" | "ARROWUP" => (0x26, Some(0x48), true),
+        "DOWN" | "ARROWDOWN" => (0x28, Some(0x50), true),
+        "LEFT" | "ARROWLEFT" => (0x25, Some(0x4B), true),
+        "RIGHT" | "ARROWRIGHT" => (0x27, Some(0x4D), true),
+        "INSERT" => (0x2D, Some(0x52), true),
+        "DELETE" | "DEL" => (0x2E, Some(0x53), true),
+        "HOME" => (0x24, Some(0x47), true),
+        "END" => (0x23, Some(0x4F), true),
+        "PAGEUP" | "PGUP" => (0x21, Some(0x49), true),
+        "PAGEDOWN" | "PGDN" => (0x22, Some(0x51), true),
+        // Numpad digits & math operators (non-extended except NumpadDivide).
+        "NUMPAD0" => (0x60, Some(0x52), false),
+        "NUMPAD1" => (0x61, Some(0x4F), false),
+        "NUMPAD2" => (0x62, Some(0x50), false),
+        "NUMPAD3" => (0x63, Some(0x51), false),
+        "NUMPAD4" => (0x64, Some(0x4B), false),
+        "NUMPAD5" => (0x65, Some(0x4C), false),
+        "NUMPAD6" => (0x66, Some(0x4D), false),
+        "NUMPAD7" => (0x67, Some(0x47), false),
+        "NUMPAD8" => (0x68, Some(0x48), false),
+        "NUMPAD9" => (0x69, Some(0x49), false),
+        "NUMPADADD" | "NUMPAD+" => (0x6B, Some(0x4E), false),
+        "NUMPADSUBTRACT" | "NUMPAD-" => (0x6D, Some(0x4A), false),
+        "NUMPADMULTIPLY" | "NUMPAD*" => (0x6A, Some(0x37), false),
+        "NUMPADDIVIDE" | "NUMPAD/" => (0x6F, Some(0x35), true),
+        "NUMPADDECIMAL" | "NUMPAD." => (0x6E, Some(0x53), false),
+        "F1" => (0x70, None, false),
+        "F2" => (0x71, None, false),
+        "F3" => (0x72, None, false),
+        "F4" => (0x73, None, false),
+        "F5" => (0x74, None, false),
+        "F6" => (0x75, None, false),
+        "F7" => (0x76, None, false),
+        "F8" => (0x77, None, false),
+        "F9" => (0x78, None, false),
+        "F10" => (0x79, None, false),
+        "F11" => (0x7A, None, false),
+        "F12" => (0x7B, None, false),
+        ";" | "SEMICOLON" => (0xBA, None, false),
+        "=" | "EQUAL" => (0xBB, None, false),
+        "," | "COMMA" => (0xBC, None, false),
+        "-" | "MINUS" => (0xBD, None, false),
+        "." | "PERIOD" => (0xBE, None, false),
+        "/" | "SLASH" => (0xBF, None, false),
+        "`" | "BACKQUOTE" => (0xC0, None, false),
+        "[" | "BRACKETLEFT" => (0xDB, None, false),
+        "\\" | "BACKSLASH" => (0xDC, None, false),
+        "]" | "BRACKETRIGHT" => (0xDD, None, false),
+        "'" | "QUOTE" => (0xDE, None, false),
+        _ => return None,
+    };
+    Some(KeyBinding {
+        vk,
+        scan_override,
+        extended,
+    })
+}
+
+/// Kept for convenience callers needing the Win32 virtual-key code only.
+pub fn key_name_to_vk(name: &str) -> Option<u16> {
+    key_name_to_binding(name).map(|b| b.vk)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyEvent {
+    pub binding: KeyBinding,
+    pub key_up: bool,
+}
+
+pub trait KeyboardBackend: Send + Sync {
+    /// Inject the ordered slice of key events and return how many events succeeded.
+    fn send_events(&self, events: &[KeyEvent]) -> Result<usize, String>;
+}
+
+#[cfg(windows)]
+pub struct WinKeyboardBackend;
+
+#[cfg(windows)]
+impl WinKeyboardBackend {
+    pub fn new() -> Self {
+        Self
     }
 }
 
-impl KeyboardState {
-    pub fn apply_report(&mut self, report: &GamepadReport, map: &KeyMap, deadzone: f32) {
-        let mut desired: HashSet<u16> = HashSet::new();
-        let dz = (deadzone.clamp(0.05, 0.5) * 32767.0) as i16;
-
-        let mut check = |active: bool, key: &str| {
-            if active {
-                if let Some(vk) = key_name_to_vk(key) {
-                    desired.insert(vk);
-                }
-            }
-        };
-
-        let b = report.buttons;
-        check((b & 0x0001) != 0 || report.thumb_ly > dz, &map.up);
-        check((b & 0x0002) != 0 || report.thumb_ly < -dz, &map.down);
-        check((b & 0x0004) != 0 || report.thumb_lx < -dz, &map.left);
-        check((b & 0x0008) != 0 || report.thumb_lx > dz, &map.right);
-        check((b & 0x1000) != 0, &map.a);
-        check((b & 0x2000) != 0, &map.b);
-        check((b & 0x4000) != 0, &map.x);
-        check((b & 0x8000) != 0, &map.y);
-        check((b & 0x0100) != 0, &map.l1);
-        check((b & 0x0200) != 0, &map.r1);
-        check((b & 0x0040) != 0, &map.l3);
-        check((b & 0x0080) != 0, &map.r3);
-        check(report.left_trigger > 80, &map.l2);
-        check(report.right_trigger > 80, &map.r2);
-        check((b & 0x0010) != 0, &map.start);
-        check((b & 0x0020) != 0, &map.back);
-
-        self.sync_vks(desired);
+#[cfg(windows)]
+impl Default for WinKeyboardBackend {
+    fn default() -> Self {
+        Self::new()
     }
+}
 
-    pub fn release_all(&mut self) {
-        self.sync_vks(HashSet::new());
-    }
-
-    #[cfg(windows)]
-    fn sync_vks(&mut self, desired: HashSet<u16>) {
+#[cfg(windows)]
+impl KeyboardBackend for WinKeyboardBackend {
+    fn send_events(&self, events: &[KeyEvent]) -> Result<usize, String> {
         use windows::Win32::UI::Input::KeyboardAndMouse::{
             MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-            KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MAPVK_VK_TO_VSC, VIRTUAL_KEY,
+            KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MAP_VIRTUAL_KEY_TYPE,
+            VIRTUAL_KEY,
         };
 
-        let mut inputs: Vec<INPUT> = Vec::new();
+        const MAPVK_VK_TO_VSC_EX: MAP_VIRTUAL_KEY_TYPE = MAP_VIRTUAL_KEY_TYPE(4);
 
-        for &vk in self.pressed_vks.difference(&desired) {
-            let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as u16;
-            inputs.push(INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: VIRTUAL_KEY(vk),
-                        wScan: scan,
-                        dwFlags: KEYEVENTF_KEYUP
-                            | if scan != 0 {
-                                KEYEVENTF_SCANCODE
-                            } else {
-                                Default::default()
-                            },
-                        time: 0,
-                        dwExtraInfo: 0,
-                    },
-                },
-            });
+        if events.is_empty() {
+            return Ok(0);
         }
 
-        for &vk in desired.difference(&self.pressed_vks) {
-            let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as u16;
-            inputs.push(INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: VIRTUAL_KEY(vk),
-                        wScan: scan,
-                        dwFlags: if scan != 0 {
-                            KEYEVENTF_SCANCODE
-                        } else {
-                            Default::default()
-                        },
-                        time: 0,
-                        dwExtraInfo: 0,
-                    },
-                },
-            });
-        }
+        let mut inputs: Vec<INPUT> = Vec::with_capacity(events.len());
+        for ev in events {
+            // SAFETY: MapVirtualKeyW is a pure Win32 lookup taking scalar arguments.
+            let raw_scan = unsafe { MapVirtualKeyW(ev.binding.vk as u32, MAPVK_VK_TO_VSC_EX) };
+            let scan = ev.binding.scan_override.unwrap_or((raw_scan & 0xFF) as u16);
+            let extended = ev.binding.extended
+                || (raw_scan & 0xFF00) == 0xE000
+                || (raw_scan & 0xFF00) == 0xE100;
 
-        if !inputs.is_empty() {
-            unsafe {
-                let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+            let mut flags = windows::Win32::UI::Input::KeyboardAndMouse::KEYBD_EVENT_FLAGS(0);
+            if scan != 0 {
+                flags |= KEYEVENTF_SCANCODE;
             }
+            if extended {
+                flags |= KEYEVENTF_EXTENDEDKEY;
+            }
+            if ev.key_up {
+                flags |= KEYEVENTF_KEYUP;
+            }
+
+            inputs.push(INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: if scan != 0 {
+                            VIRTUAL_KEY(0)
+                        } else {
+                            VIRTUAL_KEY(ev.binding.vk)
+                        },
+                        wScan: scan,
+                        dwFlags: flags,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            });
         }
-        self.pressed_vks = desired;
+
+        // SAFETY: `inputs` is a valid contiguous array of initialized `INPUT` structs.
+        let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) } as usize;
+        if sent < inputs.len() {
+            return Err(format!(
+                "SendInput injected {sent}/{} keyboard events",
+                inputs.len()
+            ));
+        }
+        Ok(sent)
+    }
+}
+
+#[cfg(not(windows))]
+pub struct NoopKeyboardBackend;
+
+#[cfg(not(windows))]
+impl KeyboardBackend for NoopKeyboardBackend {
+    fn send_events(&self, events: &[KeyEvent]) -> Result<usize, String> {
+        Ok(events.len())
+    }
+}
+
+/// Shared host keyboard state coordinating both Player 1 and Player 2 via reference counting.
+/// Zero heap allocations occur in the steady-state report path when keys do not change.
+pub struct SharedKeyboardState {
+    backend: Box<dyn KeyboardBackend>,
+    slot_held: [[Option<KeyBinding>; KEY_COUNT]; 2],
+    active_counts: HashMap<KeyBinding, u8>,
+}
+
+impl SharedKeyboardState {
+    pub fn new(backend: Box<dyn KeyboardBackend>) -> Self {
+        Self {
+            backend,
+            slot_held: [[None; KEY_COUNT]; 2],
+            active_counts: HashMap::with_capacity(32),
+        }
     }
 
-    #[cfg(not(windows))]
-    fn sync_vks(&mut self, desired: HashSet<u16>) {
-        self.pressed_vks = desired;
+    pub fn held_count(&self, binding: KeyBinding) -> u8 {
+        self.active_counts.get(&binding).copied().unwrap_or(0)
+    }
+
+    pub fn active_bindings(&self) -> Vec<KeyBinding> {
+        self.active_counts.keys().copied().collect()
+    }
+
+    /// Compute desired key states from a report using a pre-compiled key map.
+    /// Digital thresholds match standard gameplay triggers and directional sticks.
+    pub fn apply_report(
+        &mut self,
+        slot_idx: usize,
+        report: &GamepadReport,
+        map: &CompiledKeyMap,
+        deadzone: f32,
+    ) -> Result<(), String> {
+        if slot_idx >= 2 {
+            return Ok(());
+        }
+        let dz = (deadzone.clamp(0.05, 0.45) * 32767.0) as i16;
+        let b = report.buttons;
+        let active = [
+            (b & 0x0001) != 0 || report.thumb_ly > dz,
+            (b & 0x0002) != 0 || report.thumb_ly < -dz,
+            (b & 0x0004) != 0 || report.thumb_lx < -dz,
+            (b & 0x0008) != 0 || report.thumb_lx > dz,
+            (b & 0x1000) != 0,
+            (b & 0x2000) != 0,
+            (b & 0x4000) != 0,
+            (b & 0x8000) != 0,
+            (b & 0x0100) != 0,
+            (b & 0x0200) != 0,
+            (b & 0x0040) != 0,
+            (b & 0x0080) != 0,
+            report.left_trigger > 80,
+            report.right_trigger > 80,
+            (b & 0x0010) != 0,
+            (b & 0x0020) != 0,
+        ];
+
+        let mut desired = [None; KEY_COUNT];
+        for i in 0..KEY_COUNT {
+            if active[i] {
+                desired[i] = map.bindings[i];
+            }
+        }
+        self.apply_slot_desired(slot_idx, desired)
+    }
+
+    pub fn release_slot(&mut self, slot_idx: usize) -> Result<(), String> {
+        if slot_idx >= 2 {
+            return Ok(());
+        }
+        self.apply_slot_desired(slot_idx, [None; KEY_COUNT])
+    }
+
+    pub fn release_all(&mut self) -> Result<(), String> {
+        let mut first_err = None;
+        if let Err(e) = self.release_slot(0) {
+            first_err = Some(e);
+        }
+        if let Err(e) = self.release_slot(1) {
+            if first_err.is_none() {
+                first_err = Some(e);
+            }
+        }
+        match first_err {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+
+    fn apply_slot_desired(
+        &mut self,
+        slot_idx: usize,
+        desired: [Option<KeyBinding>; KEY_COUNT],
+    ) -> Result<(), String> {
+        if self.slot_held[slot_idx] == desired {
+            return Ok(());
+        }
+
+        // Compute ref-count deltas for this slot's transition (previous -> desired).
+        let mut deltas: Vec<(KeyBinding, i32)> = Vec::new();
+        for i in 0..KEY_COUNT {
+            let prev = self.slot_held[slot_idx][i];
+            let next = desired[i];
+            if prev == next {
+                continue;
+            }
+            if let Some(k) = prev {
+                if let Some(entry) = deltas.iter_mut().find(|(b, _)| *b == k) {
+                    entry.1 -= 1;
+                } else {
+                    deltas.push((k, -1));
+                }
+            }
+            if let Some(k) = next {
+                if let Some(entry) = deltas.iter_mut().find(|(b, _)| *b == k) {
+                    entry.1 += 1;
+                } else {
+                    deltas.push((k, 1));
+                }
+            }
+        }
+
+        // Build OS events only when global count crosses 0 <-> >0.
+        let mut os_events: Vec<KeyEvent> = Vec::new();
+        // Track proposed new active_counts without mutating until backend confirms.
+        let mut temp_counts = self.active_counts.clone();
+        for &(k, delta) in &deltas {
+            if delta == 0 {
+                continue;
+            }
+            let old_c = temp_counts.get(&k).copied().unwrap_or(0) as i32;
+            let new_c = (old_c + delta).max(0);
+            if old_c > 0 && new_c == 0 {
+                os_events.push(KeyEvent {
+                    binding: k,
+                    key_up: true,
+                });
+            } else if old_c == 0 && new_c > 0 {
+                os_events.push(KeyEvent {
+                    binding: k,
+                    key_up: false,
+                });
+            }
+            if new_c == 0 {
+                temp_counts.remove(&k);
+            } else {
+                temp_counts.insert(k, new_c.min(u8::MAX as i32) as u8);
+            }
+        }
+
+        if os_events.is_empty() {
+            self.active_counts = temp_counts;
+            self.slot_held[slot_idx] = desired;
+            return Ok(());
+        }
+
+        let res = self.backend.send_events(&os_events);
+        match res {
+            Ok(sent) if sent >= os_events.len() => {
+                self.active_counts = temp_counts;
+                self.slot_held[slot_idx] = desired;
+                Ok(())
+            }
+            Ok(sent) => {
+                // Partial injection: only commit the OS transitions actually delivered.
+                for ev in &os_events[..sent] {
+                    if ev.key_up {
+                        self.active_counts.remove(&ev.binding);
+                    } else {
+                        self.active_counts.insert(ev.binding, 1);
+                    }
+                }
+                // Clear slot_held for uncommitted keydowns so next report retries them.
+                for i in 0..KEY_COUNT {
+                    if let Some(k) = desired[i] {
+                        if self.active_counts.contains_key(&k) {
+                            self.slot_held[slot_idx][i] = Some(k);
+                        } else {
+                            self.slot_held[slot_idx][i] = None;
+                        }
+                    } else if let Some(k) = self.slot_held[slot_idx][i] {
+                        if !self.active_counts.contains_key(&k) {
+                            self.slot_held[slot_idx][i] = None;
+                        }
+                    }
+                }
+                Err(format!(
+                    "Partial keyboard injection ({sent}/{})",
+                    os_events.len()
+                ))
+            }
+            Err(e) => {
+                // Do not record failed events as pressed/released.
+                Err(e)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    struct MockBackend {
+        events: Arc<Mutex<Vec<KeyEvent>>>,
+        fail_after: Option<usize>,
+    }
+
+    impl KeyboardBackend for MockBackend {
+        fn send_events(&self, events: &[KeyEvent]) -> Result<usize, String> {
+            let mut log = self.events.lock().unwrap();
+            if let Some(limit) = self.fail_after {
+                let n = limit.min(events.len());
+                log.extend_from_slice(&events[..n]);
+                if n < events.len() {
+                    return Ok(n);
+                }
+                return Ok(n);
+            }
+            log.extend_from_slice(events);
+            Ok(events.len())
+        }
+    }
+
+    #[test]
+    fn extended_keys_and_numpad_are_distinct() {
+        let up = key_name_to_binding("Up").unwrap();
+        let np8 = key_name_to_binding("Numpad8").unwrap();
+        assert!(up.extended);
+        assert!(!np8.extended);
+        assert_ne!(up, np8);
+
+        let enter = key_name_to_binding("Enter").unwrap();
+        let np_enter = key_name_to_binding("NumpadEnter").unwrap();
+        assert!(!enter.extended);
+        assert!(np_enter.extended);
+        assert_eq!(np_enter.scan_override, Some(0x1C));
+        assert_ne!(enter, np_enter);
+
+        assert!(key_name_to_binding("Delete").unwrap().extended);
+        assert!(key_name_to_binding("Insert").unwrap().extended);
+        assert!(key_name_to_binding("Home").unwrap().extended);
+        assert!(key_name_to_binding("End").unwrap().extended);
+        assert!(key_name_to_binding("PageUp").unwrap().extended);
+        assert!(key_name_to_binding("PageDown").unwrap().extended);
+        assert!(key_name_to_binding("RCtrl").unwrap().extended);
+        assert!(key_name_to_binding("RAlt").unwrap().extended);
+        assert!(key_name_to_binding("NumpadDivide").unwrap().extended);
+        assert!(!key_name_to_binding("LCtrl").unwrap().extended);
+        assert!(!key_name_to_binding("LAlt").unwrap().extended);
+    }
+
+    #[test]
+    fn all_presets_compile_without_invalid_keys_and_p2_does_not_collide() {
+        for map in [
+            KeyMap::player1_default(),
+            KeyMap::player2_default(),
+            KeyMap::fifa_preset(),
+            KeyMap::blur_preset(),
+        ] {
+            for (_, v) in map.fields() {
+                assert!(is_valid_key_name(v), "invalid preset key: {v}");
+            }
+        }
+        let p2 = KeyMap::player2_default().compile();
+        // Arrow Up/Down/Left/Right (0..4) must differ from Numpad bindings (4..16)
+        for dir in 0..4 {
+            let db = p2.bindings[dir].unwrap();
+            for (btn, slot) in p2.bindings.iter().enumerate().skip(4) {
+                if let Some(bb) = slot {
+                    assert_ne!(db, *bb, "P2 dir {dir} collides with btn {btn}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shared_key_refcounting_across_both_players() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut kb = SharedKeyboardState::new(Box::new(MockBackend {
+            events: log.clone(),
+            fail_after: None,
+        }));
+        let mut m1 = KeyMap::player1_default();
+        m1.a = "Space".into();
+        let mut m2 = KeyMap::player2_default();
+        m2.a = "Space".into();
+        let c1 = m1.compile();
+        let c2 = m2.compile();
+        let space = key_name_to_binding("Space").unwrap();
+
+        let press_a = GamepadReport {
+            buttons: 0x1000,
+            ..Default::default()
+        };
+        let neutral = GamepadReport::default();
+
+        kb.apply_report(0, &press_a, &c1, 0.12).unwrap();
+        assert_eq!(kb.held_count(space), 1);
+        kb.apply_report(1, &press_a, &c2, 0.12).unwrap();
+        assert_eq!(kb.held_count(space), 2);
+        // Only ONE keydown emitted
+        assert_eq!(log.lock().unwrap().len(), 1);
+
+        // P1 releases Space -> must stay held because P2 still holds it!
+        kb.apply_report(0, &neutral, &c1, 0.12).unwrap();
+        assert_eq!(kb.held_count(space), 1);
+        assert_eq!(log.lock().unwrap().len(), 1);
+
+        // P2 releases Space -> finally emit keyup
+        kb.release_slot(1).unwrap();
+        assert_eq!(kb.held_count(space), 0);
+        let evs = log.lock().unwrap();
+        assert_eq!(evs.len(), 2);
+        assert!(!evs[0].key_up && evs[0].binding == space);
+        assert!(evs[1].key_up && evs[1].binding == space);
+    }
+
+    #[test]
+    fn partial_send_input_does_not_commit_unsent_keys() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut kb = SharedKeyboardState::new(Box::new(MockBackend {
+            events: log.clone(),
+            fail_after: Some(1),
+        }));
+        let c1 = KeyMap::player1_default().compile();
+        let press_ab = GamepadReport {
+            buttons: 0x3000,
+            ..Default::default()
+        };
+        let res = kb.apply_report(0, &press_ab, &c1, 0.12);
+        assert!(res.is_err());
+        assert_eq!(kb.active_bindings().len(), 1);
     }
 }

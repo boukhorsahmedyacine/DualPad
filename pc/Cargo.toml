@@ -1,17 +1,24 @@
 [package]
 name = "dualpad-pc"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 description = "DualPad PC — 2-Player Wi-Fi Phone Gamepad Hub (2x Virtual Xbox 360 via ViGEmBus + Keyboard Mode)"
+license = "MIT"
 
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }
+base64 = "0.22"
 futures-util = "0.3"
+hex = "0.4"
+hmac = "0.12"
 local-ip-address = "0.6"
 qrcode = "0.14"
+rand = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "fs"] }
+sha2 = "0.10"
+subtle = "2.6"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "fs", "signal"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [

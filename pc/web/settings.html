@@ -3,12 +3,13 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>DualPad PC — 2-Player Wi-Fi Gamepad Hub</title>
+  <meta name="dualpad-token" content="__DUALPAD_ADMIN_TOKEN__" />
+  <title>DualPad PC v1.1.0 — 2-Player Wi-Fi Gamepad Hub</title>
   <style>
     :root {
       --bg: #070a12; --card: #111827; --in: #0a0f1d;
       --border: rgba(148,163,184,.16); --text: #f8fafc; --muted: #94a3b8;
-      --p1: #38bdf8; --p2: #fb923c; --green: #22c55e; --red: #f43f5e;
+      --p1: #38bdf8; --p2: #fb923c; --green: #22c55e; --amber: #f59e0b; --red: #f43f5e;
     }
     * { box-sizing: border-box; }
     body {
@@ -17,24 +18,36 @@
       background: radial-gradient(circle at 12% -10%, rgba(56,189,248,.13), transparent 40%),
                   radial-gradient(circle at 88% 0%, rgba(251,146,60,.13), transparent 40%), var(--bg);
     }
-    .shell { max-width: 1180px; margin: 0 auto; padding: 16px 20px 40px; }
+    .shell { max-width: 1220px; margin: 0 auto; padding: 16px 20px 44px; }
     .topbar {
       display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
       padding: 12px 16px; background: rgba(17,24,39,.88); border: 1px solid var(--border);
-      border-radius: 18px; margin-bottom: 18px;
+      border-radius: 18px; margin-bottom: 14px;
     }
     .brand { display: flex; align-items: center; gap: 12px; }
     .logo {
-      width: 42px; height: 42px; border-radius: 13px; display: grid; place-items: center; font-size: 21px;
-      background: linear-gradient(135deg, #0ea5e9, #fb923c);
+      width: 42px; height: 42px; border-radius: 13px; display: grid; place-items: center; font-size: 20px; font-weight: 800;
+      background: linear-gradient(135deg, #0ea5e9, #fb923c); color: #050811;
     }
     .title { font-weight: 800; font-size: 18px; }
+    .ver { font-size: 11px; color: #7dd3fc; font-weight: 700; margin-left: 6px; padding: 2px 7px; border-radius: 999px; background: rgba(56,189,248,.16); }
     .sub { font-size: 12.5px; color: var(--muted); }
-    .pill { font-size: 11.5px; font-weight: 700; padding: 4px 10px; border-radius: 999px; background: rgba(148,163,184,.16); }
+    .pill { font-size: 11.5px; font-weight: 700; padding: 4px 10px; border-radius: 999px; background: rgba(148,163,184,.16); white-space: nowrap; }
     .pill.green { background: rgba(34,197,94,.16); color: #4ade80; }
+    .pill.amber { background: rgba(245,158,11,.18); color: #fcd34d; }
+    .pill.red { background: rgba(244,63,94,.18); color: #fda4af; }
     .pill.p1 { background: rgba(56,189,248,.18); color: #7dd3fc; }
     .pill.p2 { background: rgba(251,146,60,.18); color: #fdba74; }
-    .grid { display: grid; grid-template-columns: minmax(0, 1fr) 310px; gap: 18px; align-items: start; }
+    .alert-stack { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
+    .alert {
+      padding: 10px 14px; border-radius: 12px; font-size: 12.5px; line-height: 1.4;
+      border: 1px solid rgba(245,158,11,.35); background: rgba(245,158,11,.12); color: #fef3c7;
+      display: flex; justify-content: space-between; align-items: center; gap: 10px;
+    }
+    .alert.err { border-color: rgba(244,63,94,.45); background: rgba(244,63,94,.14); color: #ffe4e6; }
+    .alert.info { border-color: rgba(56,189,248,.35); background: rgba(56,189,248,.12); color: #e0f2fe; }
+    .grid { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 18px; align-items: start; }
+    .left-col { display: flex; flex-direction: column; gap: 16px; }
     .players-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
     .card {
       background: rgba(17,24,39,.92); border: 1px solid var(--border); border-radius: 18px; padding: 16px;
@@ -42,16 +55,24 @@
     }
     .card.p1-live { border-color: rgba(56,189,248,.5); }
     .card.p2-live { border-color: rgba(251,146,60,.5); }
-    .head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+    .card.stale { border-color: rgba(245,158,11,.55); }
+    .head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
     h2, h3 { margin: 0; font-size: 15.5px; }
+    .status-strip { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+    .meta-tag { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: rgba(148,163,184,.12); color: #cbd5e1; }
+    .meta-tag.warn { background: rgba(245,158,11,.2); color: #fde68a; }
+    .meta-tag.err { background: rgba(244,63,94,.2); color: #fda4af; }
+    .meta-tag.ok { background: rgba(34,197,94,.16); color: #86efac; }
     .btn {
       display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-      padding: 8px 13px; border-radius: 11px; border: 1px solid var(--border);
+      padding: 8px 12px; border-radius: 11px; border: 1px solid var(--border);
       background: rgba(148,163,184,.1); color: var(--text); font-size: 12.5px; font-weight: 600; cursor: pointer;
     }
-    .btn:hover { background: rgba(148,163,184,.18); }
+    .btn:hover:not(:disabled) { background: rgba(148,163,184,.18); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
     .btn.primary { background: linear-gradient(135deg, #0ea5e9, #6366f1); border-color: transparent; color: #fff; }
     .btn.danger { color: #fda4af; border-color: rgba(244,63,94,.35); }
+    .btn.sm { padding: 5px 9px; font-size: 11.5px; border-radius: 8px; }
     select, input[type="range"] { width: 100%; }
     select {
       background: var(--in); border: 1px solid var(--border); border-radius: 10px;
@@ -64,8 +85,6 @@
       background: var(--in); border: 1px solid var(--border); border-radius: 10px; font-size: 13px; margin-top: 10px; cursor: pointer;
     }
     .toggle input { accent-color: var(--p1); width: 16px; height: 16px; }
-
-    /* Live Mini Controller Tester */
     .pad-viz {
       background: var(--in); border: 1px solid var(--border); border-radius: 14px; padding: 12px;
       display: grid; grid-template-columns: 74px 1fr 74px; gap: 10px; align-items: center;
@@ -96,110 +115,154 @@
       margin-top: 10px; padding: 9px 12px; border-radius: 11px;
       background: var(--in); border: 1px solid var(--border);
       display: flex; align-items: center; justify-content: space-between; gap: 8px;
-      font-size: 13px; font-weight: 700; min-height: 40px;
+      font-size: 12.5px; font-weight: 700; min-height: 38px;
     }
     .click-banner.active-p1 { border-color: rgba(56,189,248,.65); background: rgba(56,189,248,.14); color: #e0f2fe; }
     .click-banner.active-p2 { border-color: rgba(251,146,60,.65); background: rgba(251,146,60,.14); color: #ffedd5; }
-    .click-history {
-      margin-top: 6px; display: flex; gap: 5px; flex-wrap: wrap; min-height: 24px; align-items: center;
-    }
-    .hist-chip {
-      font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px;
-      background: rgba(148,163,184,.14); color: #cbd5e1;
-    }
+    .click-history { margin-top: 6px; display: flex; gap: 5px; flex-wrap: wrap; min-height: 24px; align-items: center; }
+    .hist-chip { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: rgba(148,163,184,.14); color: #cbd5e1; }
     .hist-chip.latest { background: rgba(56,189,248,.22); color: #7dd3fc; }
     .hist-chip.latest.p2 { background: rgba(251,146,60,.22); color: #fdba74; }
-
-    /* Keyboard Key Customizer Modal */
+    .dev-list, .pending-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+    .list-row {
+      display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;
+      background: var(--in); border: 1px solid var(--border); border-radius: 12px; padding: 9px 11px; font-size: 12.5px;
+    }
     .overlay {
       position: fixed; inset: 0; background: rgba(3,6,15,.82); backdrop-filter: blur(10px);
       display: grid; place-items: center; padding: 16px; z-index: 90;
     }
     .modal {
-      width: 100%; max-width: 620px; max-height: 90vh; overflow-y: auto;
+      width: 100%; max-width: 680px; max-height: 90vh; overflow-y: auto;
       background: #0f172a; border: 1px solid rgba(148,163,184,.28); border-radius: 20px; padding: 20px;
       box-shadow: 0 24px 64px rgba(0,0,0,.65);
     }
     .km-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin: 14px 0; }
     .km-row {
-      display: flex; align-items: center; justify-content: space-between; gap: 8px;
-      background: var(--in); border: 1px solid var(--border); border-radius: 11px; padding: 8px 11px;
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      background: var(--in); border: 1px solid var(--border); border-radius: 11px; padding: 7px 10px;
     }
-    .km-lbl { font-size: 13px; font-weight: 600; color: #cbd5e1; }
+    .km-lbl { font-size: 12.5px; font-weight: 600; color: #cbd5e1; }
+    .km-actions { display: flex; gap: 4px; align-items: center; }
     .km-key-btn {
-      min-width: 86px; padding: 6px 10px; border-radius: 8px; border: 1px solid rgba(56,189,248,.35);
+      min-width: 82px; padding: 6px 8px; border-radius: 8px; border: 1px solid rgba(56,189,248,.35);
       background: rgba(56,189,248,.12); color: #7dd3fc; font-family: ui-monospace, monospace;
-      font-weight: 700; font-size: 12.5px; cursor: pointer; text-align: center;
+      font-weight: 700; font-size: 12px; cursor: pointer; text-align: center;
     }
-    .km-key-btn.listening {
-      border-color: #fbbf24; background: rgba(251,191,36,.22); color: #fde68a;
-    }
+    .km-key-btn.listening { border-color: #fbbf24; background: rgba(251,191,36,.22); color: #fde68a; }
     .km-presets { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
-    @media (max-width: 640px) { .km-grid { grid-template-columns: 1fr; } }
-
-    /* QR Sidebar */
-    .seg { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; background: var(--in); padding: 4px; border-radius: 12px; border: 1px solid var(--border); margin-bottom: 10px; }
-    .seg button { border: 0; background: transparent; color: var(--muted); font-size: 12px; font-weight: 700; padding: 7px; border-radius: 8px; cursor: pointer; }
+    .seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; background: var(--in); padding: 4px; border-radius: 12px; border: 1px solid var(--border); margin-bottom: 10px; }
+    .seg button { border: 0; background: transparent; color: var(--muted); font-size: 11.5px; font-weight: 700; padding: 7px 4px; border-radius: 8px; cursor: pointer; }
     .seg button.active { background: rgba(56,189,248,.22); color: #e0f2fe; }
     .qr-box { background: #fff; border-radius: 14px; padding: 12px; display: grid; place-items: center; min-height: 220px; margin: 10px 0; }
-    .qr-box svg { width: 100%; max-width: 215px; height: auto; display: block; }
+    .qr-box img { width: 100%; max-width: 215px; height: auto; display: block; }
+    .code-big {
+      font-family: ui-monospace, monospace; font-size: 32px; letter-spacing: 6px; font-weight: 800;
+      text-align: center; padding: 16px 10px; border-radius: 14px; background: var(--in);
+      border: 1px solid rgba(56,189,248,.35); color: #7dd3fc; margin: 10px 0;
+    }
     .url-code {
       display: block; background: var(--in); border: 1px solid var(--border); border-radius: 10px;
-      padding: 8px 10px; font-size: 11.5px; color: #7dd3fc; word-break: break-all; text-align: center;
+      padding: 8px 10px; font-size: 11px; color: #7dd3fc; word-break: break-all; text-align: center;
     }
     .muted { color: var(--muted); }
     .small { font-size: 12.5px; line-height: 1.45; }
     .hidden { display: none !important; }
-    @media (max-width: 980px) {
-      .grid, .players-grid { grid-template-columns: 1fr; }
-    }
+    @media (max-width: 980px) { .grid, .players-grid { grid-template-columns: 1fr; } }
+    @media (max-width: 640px) { .km-grid { grid-template-columns: 1fr; } }
   </style>
 </head>
 <body>
   <div class="shell">
     <header class="topbar">
       <div class="brand">
-        <div class="logo">🎮</div>
+        <div class="logo">DP</div>
         <div>
-          <div class="title">DualPad PC</div>
-          <div class="sub" id="vigem-status">Detecting ViGEmBus driver...</div>
+          <div class="title">DualPad PC <span class="ver" id="app-version">v1.1.0</span></div>
+          <div class="sub" id="vigem-status">Detecting controller engine...</div>
         </div>
       </div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <span id="ws-pill" class="pill amber">Connecting...</span>
         <span id="vigem-pill" class="pill">Checking...</span>
-        <button id="btn-swap" class="btn primary">⇄ Swap P1 ↔ P2</button>
+        <button id="btn-swap" class="btn primary">Swap P1 &harr; P2</button>
       </div>
     </header>
 
-    <main class="grid">
-      <!-- Left: 2 Player Controller Cards -->
-      <section class="players-grid" id="players-wrap"></section>
+    <div id="alert-stack" class="alert-stack"></div>
 
-      <!-- Right: QR Code Panel (Connect Phone OR Install APK) -->
+    <main class="grid">
+      <div class="left-col">
+        <section class="players-grid" id="players-wrap"></section>
+
+        <section class="card">
+          <div class="head" style="margin-bottom:4px">
+            <h3>Paired Devices</h3>
+            <span class="muted small" id="paired-count">0 devices</span>
+          </div>
+          <div id="paired-list" class="dev-list"></div>
+        </section>
+      </div>
+
       <aside class="card">
         <div class="seg" id="qr-tab-seg">
-          <button data-tab="connect" class="active">Scan in DualPad App</button>
+          <button data-tab="connect" class="active">Pair QR</button>
+          <button data-tab="manual">Manual Code</button>
           <button data-tab="apk">Install APK</button>
         </div>
 
-        <div id="qr-slot-wrap" class="field" style="margin-top:0;margin-bottom:8px">
-          <label for="sel-qr-slot">Connect QR Slot</label>
-          <select id="sel-qr-slot">
-            <option value="0" selected>Auto-Assign (Phone 1 → P1, Phone 2 → P2)</option>
-            <option value="1">Force Player 1</option>
-            <option value="2">Force Player 2</option>
-          </select>
+        <!-- Pair QR Tab -->
+        <div id="tab-connect">
+          <div class="field" style="margin-top:0;margin-bottom:8px">
+            <label for="sel-qr-slot">Preferred Slot</label>
+            <select id="sel-qr-slot">
+              <option value="0" selected>Auto-Assign (First free slot)</option>
+              <option value="1">Player 1</option>
+              <option value="2">Player 2</option>
+            </select>
+          </div>
+          <p class="muted small" style="margin:0 0 8px">
+            Each QR invite is single-use and expires in 2 minutes. Generate a fresh code for each phone.
+          </p>
+          <button id="btn-new-qr" class="btn primary" style="width:100%">Generate Fresh QR Invite</button>
+          <div id="qr-box" class="qr-box"><span class="muted small">Click to generate invite</span></div>
+          <div id="qr-expiry" class="muted small" style="text-align:center;margin-bottom:6px"></div>
+          <code id="qr-text" class="url-code hidden"></code>
         </div>
 
-        <p id="qr-desc" class="muted small" style="margin:0">
-          Open <strong>DualPad</strong> on your Android phone and tap <strong>Scan QR</strong> to connect instantly over Wi-Fi (UDP &lt;3ms).
-        </p>
+        <!-- Manual Pairing Tab -->
+        <div id="tab-manual" class="hidden">
+          <p class="muted small" style="margin:0 0 8px">
+            Generate a temporary 6-digit code. Enter it in the DualPad Android app, then approve the device below.
+          </p>
+          <button id="btn-new-manual" class="btn primary" style="width:100%">Generate 6-Digit Code</button>
+          <div id="manual-code-box" class="code-big hidden">------</div>
+          <div id="manual-meta" class="muted small" style="text-align:center"></div>
+          <div style="margin-top:14px">
+            <h3 style="font-size:13.5px">Pending Approvals</h3>
+            <div id="pending-list" class="pending-list"></div>
+          </div>
+        </div>
 
-        <div id="qr-box" class="qr-box"><span class="muted small">Loading QR...</span></div>
-        <code id="qr-text" class="url-code">...</code>
+        <!-- Install APK Tab -->
+        <div id="tab-apk" class="hidden">
+          <p class="muted small" style="margin:0 0 8px">
+            LAN APK sharing is isolated from the admin dashboard and disabled by default. Enable it temporarily to install DualPad.apk over Wi-Fi.
+          </p>
+          <div style="display:flex;gap:8px;margin-bottom:8px">
+            <button id="btn-apk-toggle" class="btn primary" style="flex:1">Enable 10-min Share</button>
+          </div>
+          <div id="apk-status" class="muted small" style="margin-bottom:6px"></div>
+          <div id="apk-qr-box" class="qr-box hidden"></div>
+          <code id="apk-url" class="url-code hidden"></code>
+          <div id="apk-sha-wrap" class="field hidden">
+            <label>SHA-256 Checksum</label>
+            <code id="apk-sha" class="url-code"></code>
+          </div>
+        </div>
 
-        <div id="iface-wrap" class="field hidden">
-          <label for="sel-iface">Wi-Fi Adapter</label>
+        <div id="iface-wrap" class="field hidden" style="margin-top:14px;border-top:1px solid var(--border);padding-top:10px">
+          <label for="sel-iface">LAN Network Adapter</label>
           <select id="sel-iface"></select>
         </div>
       </aside>
@@ -210,36 +273,124 @@
   <div id="km-modal" class="overlay hidden">
     <div class="modal">
       <div class="head" style="margin-bottom:6px">
-        <h2 id="km-title">Customize Keyboard Keys — Player 1</h2>
-        <button class="btn" onclick="closeKeyMapper()">✕</button>
+        <h2 id="km-title">Customize Keyboard Keys</h2>
+        <button class="btn sm" id="btn-km-close">Close</button>
       </div>
-      <p class="muted small" style="margin:0 0 12px">
-        Click any button below, then press the PC keyboard key you want (press <strong>Delete</strong> to unbind, <strong>Esc</strong> to cancel). Saved automatically!
+      <p class="muted small" style="margin:0 0 10px">
+        Click a key box and press any PC key (including <strong>Delete</strong>, arrows, or numpad). Use <strong>Unbind</strong> to clear a button or <strong>Esc</strong> to cancel listening. Saving preserves the current Output Mode.
       </p>
+      <div id="km-error" class="alert err hidden" style="margin-bottom:10px"></div>
       <div class="km-presets">
-        <button class="btn" onclick="applyKmPreset('wasd')">Preset: WASD (P1)</button>
-        <button class="btn" onclick="applyKmPreset('arrows')">Preset: Arrows + Numpad (P2)</button>
-        <button class="btn" onclick="applyKmPreset('fifa')">Preset: FIFA / PES</button>
-        <button class="btn" onclick="applyKmPreset('blur')">Preset: Blur Racing</button>
+        <button class="btn sm" data-preset="wasd">WASD (P1)</button>
+        <button class="btn sm" data-preset="arrows">Arrows + Numpad (P2)</button>
+        <button class="btn sm" data-preset="fifa">FIFA / PES</button>
+        <button class="btn sm" data-preset="blur">Blur Racing</button>
       </div>
       <div id="km-grid" class="km-grid"></div>
       <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px">
-        <button class="btn" onclick="closeKeyMapper()">Cancel</button>
-        <button class="btn primary" onclick="saveKeyMapper()">Save Keyboard Keys</button>
+        <button class="btn" id="btn-km-cancel">Cancel</button>
+        <button class="btn primary" id="btn-km-save">Save Keyboard Keys</button>
       </div>
     </div>
   </div>
 
   <script>
     const $ = (id) => document.getElementById(id);
+    const ADMIN_TOKEN = document.querySelector('meta[name="dualpad-token"]')?.content || '';
+
     let info = null;
-    let qrTab = 'connect';
+    let currentTab = 'connect';
     let playersData = [];
+    let vigemAvailable = false;
+    let toastError = null;
+    let qrExpiresAt = 0;
+    let manualExpiresAt = 0;
+    let activeQrUri = '';
+    const draggingDz = { 1: false, 2: false };
+    const prevPressed = { 1: new Set(), 2: new Set() };
+    const clickHistory = { 1: [], 2: [] };
+    const historySig = { 1: '', 2: '' };
 
     const PS_LABELS = { a: '×', b: '○', x: '□', y: '△', l1: 'L1', r1: 'R1', l2: 'L2', r2: 'R2', l3: 'L3', r3: 'R3', st: 'OPT', bk: 'SHR', gd: 'HOME' };
     const XB_LABELS = { a: 'A', b: 'B', x: 'X', y: 'Y', l1: 'LB', r1: 'RB', l2: 'LT', r2: 'RT', l3: 'LS', r3: 'RS', st: 'START', bk: 'BACK', gd: 'XBOX' };
-    const prevPressed = { 1: new Set(), 2: new Set() };
-    const clickHistory = { 1: [], 2: [] };
+
+    const KM_FIELDS = [
+      ['up', 'Up / Stick ↑'], ['down', 'Down / Stick ↓'],
+      ['left', 'Left / Stick ←'], ['right', 'Right / Stick →'],
+      ['a', '× / A'], ['b', '○ / B'],
+      ['x', '□ / X'], ['y', '△ / Y'],
+      ['l1', 'L1 / LB'], ['r1', 'R1 / RB'],
+      ['l2', 'L2 / LT'], ['r2', 'R2 / RT'],
+      ['l3', 'L3 / LS'], ['r3', 'R3 / RS'],
+      ['start', 'OPT / START'], ['back', 'SHR / BACK']
+    ];
+
+    const KM_PRESETS = {
+      wasd: { up:'W', down:'S', left:'A', right:'D', a:'Space', b:'K', x:'J', y:'I', l1:'Q', r1:'E', l2:'LShift', r2:'L', l3:'Z', r3:'X', start:'Enter', back:'Tab' },
+      arrows: { up:'Up', down:'Down', left:'Left', right:'Right', a:'Numpad1', b:'Numpad2', x:'Numpad4', y:'Numpad5', l1:'Numpad7', r1:'Numpad9', l2:'Numpad0', r2:'Numpad3', l3:'Numpad6', r3:'Numpad8', start:'NumpadEnter', back:'Backspace' },
+      fifa: { up:'Up', down:'Down', left:'Left', right:'Right', a:'S', b:'D', x:'A', y:'W', l1:'Q', r1:'E', l2:'C', r2:'LShift', l3:'Z', r3:'X', start:'Esc', back:'Tab' },
+      blur: { up:'W', down:'S', left:'A', right:'D', a:'Space', b:'LShift', x:'LCtrl', y:'E', l1:'Q', r1:'R', l2:'S', r2:'W', l3:'F', r3:'C', start:'Esc', back:'Tab' }
+    };
+
+    function el(tag, props, text) {
+      const node = document.createElement(tag);
+      if (props) {
+        for (const [k, v] of Object.entries(props)) {
+          if (k === 'className') node.className = v;
+          else if (k === 'style') node.setAttribute('style', v);
+          else if (k.startsWith('on')) node.addEventListener(k.slice(2).toLowerCase(), v);
+          else node.setAttribute(k, String(v));
+        }
+      }
+      if (text !== undefined && text !== null) node.textContent = String(text);
+      return node;
+    }
+
+    async function apiPost(url, body) {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-DualPad-Token': ADMIN_TOKEN
+        },
+        body: body !== undefined ? JSON.stringify(body) : '{}'
+      });
+      let data = null;
+      const ct = res.headers.get('content-type') || '';
+      if (ct.includes('application/json')) {
+        data = await res.json();
+      }
+      if (!res.ok) {
+        const msg = (data && data.error) ? data.error : `Request failed (HTTP ${res.status})`;
+        setToastError(msg);
+        throw new Error(msg);
+      }
+      setToastError(null);
+      return data;
+    }
+
+    function setToastError(msg) {
+      toastError = msg;
+      if (latestPayload) renderAlerts(latestPayload);
+      else renderAlerts({});
+    }
+
+    async function loadQrInto(container, text, size) {
+      container.replaceChildren();
+      const res = await fetch(`/api/qr?text=${encodeURIComponent(text)}&size=${size}`);
+      const ct = res.headers.get('content-type') || '';
+      if (!res.ok || !ct.startsWith('image/svg+xml')) {
+        container.appendChild(el('span', { className: 'muted small' }, 'QR unavailable'));
+        return false;
+      }
+      const svgText = await res.text();
+      const img = el('img', {
+        alt: 'DualPad QR Code',
+        src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgText)}`
+      });
+      container.appendChild(img);
+      return true;
+    }
 
     function getActiveInputs(r, style) {
       const L = style === 'xbox' ? XB_LABELS : PS_LABELS;
@@ -268,120 +419,204 @@
     }
 
     function buildPlayerCard(slot) {
-      const idx = slot - 1;
-      const accent = slot === 1 ? 'p1' : 'p2';
-      return `
-        <div class="card" id="p-card-${slot}">
-          <div class="head">
-            <h2>Player ${slot} ${slot === 1 ? '🔵' : '🟠'}</h2>
-            <span class="pill ${accent}" id="p-badge-${slot}">Waiting for phone</span>
-          </div>
+      const card = el('div', { className: 'card', id: `p-card-${slot}` });
+      const head = el('div', { className: 'head' });
+      head.appendChild(el('h2', null, `Player ${slot}`));
+      head.appendChild(el('span', { className: `pill p${slot}`, id: `p-badge-${slot}` }, 'Waiting for device'));
+      card.appendChild(head);
 
-          <div class="pad-viz">
-            <div class="stick-box" title="Left Stick">
-              <div class="stick-dot ${slot === 2 ? 'p2-dot' : ''}" id="p-ls-${slot}"></div>
-            </div>
-            <div class="center-viz">
-              <div class="trig-row">
-                <div class="trig-track" title="L2"><div class="trig-fill" id="p-lt-${slot}"></div></div>
-                <div class="trig-track" title="R2"><div class="trig-fill" id="p-rt-${slot}"></div></div>
-              </div>
-              <div class="btns-grid" id="p-btns-${slot}">
-                <span class="vbtn" data-bit="1">↑</span>
-                <span class="vbtn" data-bit="2">↓</span>
-                <span class="vbtn" data-bit="4">←</span>
-                <span class="vbtn" data-bit="8">→</span>
-                <span class="vbtn" data-bit="4096" data-lbl="a">×</span>
-                <span class="vbtn" data-bit="8192" data-lbl="b">○</span>
-                <span class="vbtn" data-bit="16384" data-lbl="x">□</span>
-                <span class="vbtn" data-bit="32768" data-lbl="y">△</span>
-                <span class="vbtn" data-bit="256" data-lbl="l1">L1</span>
-                <span class="vbtn" data-bit="512" data-lbl="r1">R1</span>
-                <span class="vbtn" data-bit="64" data-lbl="l3">L3</span>
-                <span class="vbtn" data-bit="128" data-lbl="r3">R3</span>
-                <span class="vbtn" data-bit="16" data-lbl="st">OPT</span>
-                <span class="vbtn" data-bit="32" data-lbl="bk">SHR</span>
-                <span class="vbtn" data-bit="1024" data-lbl="gd">HOME</span>
-              </div>
-            </div>
-            <div class="stick-box" title="Right Stick">
-              <div class="stick-dot ${slot === 2 ? 'p2-dot' : ''}" id="p-rs-${slot}"></div>
-            </div>
-          </div>
+      const strip = el('div', { className: 'status-strip', id: `p-strip-${slot}` });
+      card.appendChild(strip);
 
-          <div class="click-banner" id="p-banner-${slot}">
-            <span id="p-pressed-${slot}" class="muted">Press any button on phone...</span>
-            <span id="p-last-${slot}" class="small muted"></span>
-          </div>
-          <div class="click-history" id="p-hist-${slot}"></div>
+      const viz = el('div', { className: 'pad-viz' });
+      const lsBox = el('div', { className: 'stick-box', title: 'Left Stick' });
+      lsBox.appendChild(el('div', { className: `stick-dot${slot === 2 ? ' p2-dot' : ''}`, id: `p-ls-${slot}` }));
+      viz.appendChild(lsBox);
 
-          <div class="field">
-            <label>Output Mode</label>
-            <select id="p-mode-${slot}" onchange="updatePlayer(${slot}, { outputMode: this.value })">
-              <option value="xbox">Xbox 360 Controller (ViGEmBus — Blur, FIFA, PES)</option>
-              <option value="keyboard">Keyboard Emulation (${slot === 1 ? 'WASD + J/K/L/I' : 'Arrows + Numpad'})</option>
-            </select>
-          </div>
+      const center = el('div', { className: 'center-viz' });
+      const trigRow = el('div', { className: 'trig-row' });
+      const ltTrack = el('div', { className: 'trig-track', title: 'L2 / LT' });
+      ltTrack.appendChild(el('div', { className: 'trig-fill', id: `p-lt-${slot}` }));
+      const rtTrack = el('div', { className: 'trig-track', title: 'R2 / RT' });
+      rtTrack.appendChild(el('div', { className: 'trig-fill', id: `p-rt-${slot}` }));
+      trigRow.append(ltTrack, rtTrack);
+      center.appendChild(trigRow);
 
-          <div class="field">
-            <label>Phone Button Style</label>
-            <select id="p-style-${slot}" onchange="updatePlayer(${slot}, { style: this.value })">
-              <option value="ps">PlayStation (△ ○ × □)</option>
-              <option value="xbox">Xbox (Y B A X)</option>
-            </select>
-          </div>
+      const btnGrid = el('div', { className: 'btns-grid', id: `p-btns-${slot}` });
+      const btnDefs = [
+        [1, null, '↑'], [2, null, '↓'], [4, null, '←'], [8, null, '→'],
+        [4096, 'a', '×'], [8192, 'b', '○'], [16384, 'x', '□'], [32768, 'y', '△'],
+        [256, 'l1', 'L1'], [512, 'r1', 'R1'], [64, 'l3', 'L3'], [128, 'r3', 'R3'],
+        [16, 'st', 'OPT'], [32, 'bk', 'SHR'], [1024, 'gd', 'HOME']
+      ];
+      for (const [bit, lblKey, txt] of btnDefs) {
+        const props = { className: 'vbtn', 'data-bit': bit };
+        if (lblKey) props['data-lbl'] = lblKey;
+        btnGrid.appendChild(el('span', props, txt));
+      }
+      center.appendChild(btnGrid);
+      viz.appendChild(center);
 
-          <div class="field">
-            <label><span>Stick Deadzone</span><span id="p-dz-val-${slot}">12%</span></label>
-            <input id="p-dz-${slot}" type="range" min="0" max="35" value="12"
-              oninput="$('p-dz-val-${slot}').textContent = this.value + '%'"
-              onchange="updatePlayer(${slot}, { deadzone: Number(this.value) / 100 })" />
-          </div>
+      const rsBox = el('div', { className: 'stick-box', title: 'Right Stick' });
+      rsBox.appendChild(el('div', { className: `stick-dot${slot === 2 ? ' p2-dot' : ''}`, id: `p-rs-${slot}` }));
+      viz.appendChild(rsBox);
+      card.appendChild(viz);
 
-          <label class="toggle">
-            <span>Game Rumble Vibration</span>
-            <input id="p-rumble-${slot}" type="checkbox" checked onchange="updatePlayer(${slot}, { rumbleEnabled: this.checked })" />
-          </label>
+      const banner = el('div', { className: 'click-banner', id: `p-banner-${slot}` });
+      banner.appendChild(el('span', { className: 'muted', id: `p-pressed-${slot}` }, 'Waiting for device...'));
+      banner.appendChild(el('span', { className: 'small muted', id: `p-last-${slot}` }, ''));
+      card.appendChild(banner);
+      card.appendChild(el('div', { className: 'click-history', id: `p-hist-${slot}` }));
 
-          <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
-            <button class="btn" style="flex:1" onclick="openKeyMapper(${slot})">⌨ Customize Keys</button>
-            <button class="btn" style="flex:1" onclick="testRumble(${slot})">📳 Vibration</button>
-            <button class="btn danger" onclick="disconnectPlayer(${slot})">Disconnect</button>
-          </div>
-        </div>
-      `;
+      const modeField = el('div', { className: 'field' });
+      modeField.appendChild(el('label', { for: `p-mode-${slot}` }, 'Output Mode'));
+      const modeSel = el('select', { id: `p-mode-${slot}` });
+      modeSel.appendChild(el('option', { value: 'xbox', id: `p-mode-xbox-${slot}` }, 'Xbox 360 Controller (ViGEmBus)'));
+      modeSel.appendChild(el('option', { value: 'keyboard' }, slot === 1 ? 'Keyboard Emulation (WASD + J/K/L/I)' : 'Keyboard Emulation (Arrows + Numpad)'));
+      modeSel.addEventListener('change', () => updatePlayer(slot, { outputMode: modeSel.value }));
+      modeField.appendChild(modeSel);
+      card.appendChild(modeField);
+
+      const styleField = el('div', { className: 'field' });
+      styleField.appendChild(el('label', { for: `p-style-${slot}` }, 'Phone Button Style'));
+      const styleSel = el('select', { id: `p-style-${slot}` });
+      styleSel.appendChild(el('option', { value: 'ps' }, 'PlayStation (△ ○ × □)'));
+      styleSel.appendChild(el('option', { value: 'xbox' }, 'Xbox (Y B A X)'));
+      styleSel.addEventListener('change', () => updatePlayer(slot, { style: styleSel.value }));
+      styleField.appendChild(styleSel);
+      card.appendChild(styleField);
+
+      const dzField = el('div', { className: 'field' });
+      const dzLabel = el('label', { for: `p-dz-${slot}` });
+      dzLabel.appendChild(el('span', null, 'Stick Deadzone (Radial)'));
+      dzLabel.appendChild(el('span', { id: `p-dz-val-${slot}` }, '12%'));
+      const dzSlider = el('input', { id: `p-dz-${slot}`, type: 'range', min: '0', max: '45', value: '12' });
+      dzSlider.addEventListener('pointerdown', () => { draggingDz[slot] = true; });
+      dzSlider.addEventListener('pointerup', () => { draggingDz[slot] = false; });
+      dzSlider.addEventListener('pointercancel', () => { draggingDz[slot] = false; });
+      dzSlider.addEventListener('input', () => {
+        draggingDz[slot] = true;
+        $(`p-dz-val-${slot}`).textContent = `${dzSlider.value}%`;
+      });
+      dzSlider.addEventListener('change', () => {
+        draggingDz[slot] = false;
+        updatePlayer(slot, { deadzone: Number(dzSlider.value) / 100 });
+      });
+      dzField.append(dzLabel, dzSlider);
+      card.appendChild(dzField);
+
+      const rumbleLabel = el('label', { className: 'toggle' });
+      rumbleLabel.appendChild(el('span', null, 'Game Rumble Vibration'));
+      const rumbleChk = el('input', { id: `p-rumble-${slot}`, type: 'checkbox' });
+      rumbleChk.addEventListener('change', () => updatePlayer(slot, { rumbleEnabled: rumbleChk.checked }));
+      rumbleLabel.appendChild(rumbleChk);
+      card.appendChild(rumbleLabel);
+
+      const btnRow = el('div', { style: 'display:flex;gap:8px;margin-top:12px;flex-wrap:wrap' });
+      btnRow.appendChild(el('button', { className: 'btn', style: 'flex:1', onClick: () => openKeyMapper(slot) }, 'Customize Keys'));
+      btnRow.appendChild(el('button', { className: 'btn', style: 'flex:1', onClick: () => testRumble(slot) }, 'Test Vibration'));
+      btnRow.appendChild(el('button', { className: 'btn danger', onClick: () => disconnectPlayer(slot) }, 'Disconnect'));
+      card.appendChild(btnRow);
+      return card;
     }
 
-    $('players-wrap').innerHTML = buildPlayerCard(1) + buildPlayerCard(2);
+    $('players-wrap').append(buildPlayerCard(1), buildPlayerCard(2));
+
+    let latestPayload = null;
+
+    function renderAlerts(payload) {
+      const stack = $('alert-stack');
+      stack.replaceChildren();
+      const add = (cls, msg, dismissible) => {
+        const box = el('div', { className: `alert ${cls}` });
+        box.appendChild(el('span', null, msg));
+        if (dismissible) {
+          box.appendChild(el('button', { className: 'btn sm', onClick: () => setToastError(null) }, 'Dismiss'));
+        }
+        stack.appendChild(box);
+      };
+      if (toastError) add('err', toastError, true);
+      if (payload.driverError) add('err', `Driver error: ${payload.driverError}`, false);
+      if (payload.settingsSaveError) add('err', `Settings save failed: ${payload.settingsSaveError}`, false);
+      if (payload.legacyClientWarning) add('', payload.legacyClientWarning, false);
+      if (payload.systemNotice) add('info', payload.systemNotice, false);
+    }
+
+    function friendlyConnectionState(p) {
+      if (!p.connected) {
+        if (p.connectionState === 'paused') return ['Paused', 'pill amber'];
+        if (p.connectionState === 'disconnected') return ['Disconnected', 'pill'];
+        return ['Waiting for device', `pill p${p.slot}`];
+      }
+      if (p.inputStale) return [`Input stale · ${p.deviceName || p.addr}`, 'pill amber'];
+      return [`● ${p.deviceName || p.addr} · ${p.packetsPerSec} Hz`, 'pill green'];
+    }
 
     function applyState(payload) {
-      $('vigem-status').textContent = payload.vigemStatus;
-      $('vigem-pill').textContent = payload.vigemAvailable ? 'ViGEmBus Active' : 'Keyboard Only';
-      $('vigem-pill').className = payload.vigemAvailable ? 'pill green' : 'pill';
+      latestPayload = payload;
+      if (payload.version) $('app-version').textContent = `v${payload.version}`;
+      vigemAvailable = !!payload.vigemAvailable;
+      $('vigem-status').textContent = payload.vigemStatus || '';
+      const vp = $('vigem-pill');
+      if (payload.driverError) {
+        vp.textContent = 'Driver Error';
+        vp.className = 'pill red';
+      } else if (vigemAvailable) {
+        vp.textContent = 'ViGEmBus Ready';
+        vp.className = 'pill green';
+      } else {
+        vp.textContent = 'Keyboard Only';
+        vp.className = 'pill amber';
+      }
+
+      renderAlerts(payload);
 
       playersData = payload.players || [];
       for (const p of playersData) {
         const s = p.slot;
         const card = $(`p-card-${s}`);
-        card.className = `card${p.connected ? (s === 1 ? ' p1-live' : ' p2-live') : ''}`;
+        card.className = `card${p.connected ? (p.inputStale ? ' stale' : (s === 1 ? ' p1-live' : ' p2-live')) : ''}`;
 
         const badge = $(`p-badge-${s}`);
-        if (p.connected) {
-          const eng = p.virtualPlugged ? 'Xbox 360' : 'Keyboard';
-          badge.textContent = `● ${p.addr} · ${eng} (${p.packetsPerSec} Hz)`;
-          badge.className = 'pill green';
-        } else {
-          badge.textContent = 'Waiting for phone';
-          badge.className = `pill p${s}`;
+        const [bText, bClass] = friendlyConnectionState(p);
+        badge.textContent = bText;
+        badge.className = bClass;
+
+        const strip = $(`p-strip-${s}`);
+        strip.replaceChildren();
+        strip.appendChild(el('span', { className: 'meta-tag' }, p.settings.outputMode === 'xbox' ? 'Mode: Xbox 360' : 'Mode: Keyboard'));
+        if (p.settings.outputMode === 'xbox') {
+          const cs = p.controllerState || 'unplugged';
+          if (cs === 'ready') strip.appendChild(el('span', { className: 'meta-tag ok' }, 'Pad Ready'));
+          else if (cs === 'initializing') strip.appendChild(el('span', { className: 'meta-tag warn' }, 'Pad Initializing'));
+          else if (cs.startsWith('error:')) strip.appendChild(el('span', { className: 'meta-tag err' }, cs.slice(6)));
+          else strip.appendChild(el('span', { className: 'meta-tag' }, 'Pad Unplugged'));
         }
+        strip.appendChild(el('span', { className: 'meta-tag' }, `Style: ${p.settings.style === 'xbox' ? 'Xbox' : 'PS'}`));
+        if (p.rumbleActive) strip.appendChild(el('span', { className: 'meta-tag ok' }, 'Rumble ON'));
+        if (p.dupPackets > 0 || p.oooPackets > 0) {
+          strip.appendChild(el('span', { className: 'meta-tag' }, `dup:${p.dupPackets} ooo:${p.oooPackets}`));
+        }
+        if (p.lastError) strip.appendChild(el('span', { className: 'meta-tag err' }, p.lastError));
+
+        const xboxOpt = $(`p-mode-xbox-${s}`);
+        xboxOpt.disabled = !vigemAvailable;
+        xboxOpt.textContent = vigemAvailable
+          ? 'Xbox 360 Controller (ViGEmBus)'
+          : 'Xbox 360 Controller (ViGEmBus unavailable)';
 
         const modeSel = $(`p-mode-${s}`);
         if (document.activeElement !== modeSel) modeSel.value = p.settings.outputMode;
         const styleSel = $(`p-style-${s}`);
         if (document.activeElement !== styleSel) styleSel.value = p.settings.style;
+
+        if (!draggingDz[s]) {
+          const pct = Math.round((p.settings.deadzone ?? 0.12) * 100);
+          $(`p-dz-${s}`).value = String(pct);
+          $(`p-dz-val-${s}`).textContent = `${pct}%`;
+        }
         $(`p-rumble-${s}`).checked = !!p.settings.rumbleEnabled;
 
-        // Update live stick dots & triggers
         const r = p.report;
         const lx = (r.thumbLx / 32767) * 20;
         const ly = -(r.thumbLy / 32767) * 20;
@@ -393,21 +628,22 @@
         $(`p-rt-${s}`).style.width = `${Math.round((r.rightTrigger / 255) * 100)}%`;
 
         const labels = p.settings.style === 'xbox' ? XB_LABELS : PS_LABELS;
-        $(`p-btns-${s}`).querySelectorAll('.vbtn').forEach(el => {
-          const bit = Number(el.dataset.bit);
+        $(`p-btns-${s}`).querySelectorAll('.vbtn').forEach(node => {
+          const bit = Number(node.dataset.bit);
           const on = (r.buttons & bit) !== 0;
-          el.classList.toggle('on', on);
-          el.classList.toggle('p2', s === 2);
-          if (el.dataset.lbl) el.textContent = labels[el.dataset.lbl];
+          node.classList.toggle('on', on);
+          node.classList.toggle('p2', s === 2);
+          if (node.dataset.lbl) node.textContent = labels[node.dataset.lbl];
         });
 
-        // Live pressed banner + recent button click history
         const active = getActiveInputs(r, p.settings.style);
         const nowSet = new Set(active.map(x => x.split(' ')[0]));
+        let histChanged = false;
         for (const name of nowSet) {
           if (!prevPressed[s].has(name) && name !== 'L-Stick' && name !== 'R-Stick') {
             clickHistory[s].unshift(name);
             if (clickHistory[s].length > 8) clickHistory[s].pop();
+            histChanged = true;
           }
         }
         prevPressed[s] = nowSet;
@@ -418,97 +654,202 @@
         if (active.length > 0) {
           banner.className = `click-banner active-p${s}`;
           pressedEl.className = '';
-          pressedEl.textContent = 'Clicked: ' + active.join(' + ');
+          pressedEl.textContent = 'Active: ' + active.join(' + ');
         } else {
           banner.className = 'click-banner';
           pressedEl.className = 'muted';
-          pressedEl.textContent = p.connected ? 'Idle — press any button on phone' : 'Waiting for phone...';
+          pressedEl.textContent = p.connected
+            ? (p.inputStale ? 'Input stale — outputs neutralized' : 'Idle — waiting for input')
+            : 'Waiting for device...';
         }
         lastEl.textContent = clickHistory[s][0] ? `Last: ${clickHistory[s][0]}` : '';
 
-        const histEl = $(`p-hist-${s}`);
-        histEl.innerHTML = clickHistory[s]
-          .map((h, i) => `<span class="hist-chip${i === 0 ? ` latest p${s}` : ''}">${h}</span>`)
-          .join('');
+        const newSig = clickHistory[s].join('|');
+        if (histChanged || historySig[s] !== newSig) {
+          historySig[s] = newSig;
+          const histEl = $(`p-hist-${s}`);
+          histEl.replaceChildren();
+          clickHistory[s].forEach((h, i) => {
+            histEl.appendChild(el('span', { className: `hist-chip${i === 0 ? ` latest p${s}` : ''}` }, h));
+          });
+        }
+      }
+
+      renderPendingApprovals(payload.pendingApprovals || []);
+      renderPairedDevices(payload.pairedDevices || []);
+      renderApkShare(payload.apkShare);
+    }
+
+    function renderPendingApprovals(list) {
+      const box = $('pending-list');
+      box.replaceChildren();
+      if (!list.length) {
+        box.appendChild(el('span', { className: 'muted small' }, 'No pending requests.'));
+        return;
+      }
+      for (const req of list) {
+        const row = el('div', { className: 'list-row' });
+        const meta = el('div');
+        meta.appendChild(el('strong', null, req.deviceName || 'Android Phone'));
+        meta.appendChild(el('div', { className: 'muted small' }, `${req.addr} · expires in ${req.expiresInSecs}s`));
+        row.appendChild(meta);
+        const actions = el('div', { style: 'display:flex;gap:5px' });
+        actions.appendChild(el('button', { className: 'btn sm primary', onClick: () => approvePending(req.requestId, 1) }, 'P1'));
+        actions.appendChild(el('button', { className: 'btn sm primary', onClick: () => approvePending(req.requestId, 2) }, 'P2'));
+        actions.appendChild(el('button', { className: 'btn sm danger', onClick: () => rejectPending(req.requestId) }, 'Reject'));
+        row.appendChild(actions);
+        box.appendChild(row);
       }
     }
 
-    async function refreshQr() {
-      if (!info) return;
-      let targetText = '';
-      if (qrTab === 'apk') {
-        $('qr-slot-wrap').classList.add('hidden');
-        targetText = info.apkUrl;
-        $('qr-desc').innerHTML = info.apkAvailable
-          ? 'Scan with your Android phone camera to download &amp; install <strong>DualPad.apk</strong> over Wi-Fi!'
-          : 'DualPad.apk not built yet.';
-      } else {
-        $('qr-slot-wrap').classList.remove('hidden');
-        const slot = $('sel-qr-slot').value;
-        targetText = `dualpad://${info.activeIp}:${info.udpPort}?slot=${slot}&http=${info.httpPort}`;
-        $('qr-desc').innerHTML = 'Open <strong>DualPad</strong> on your Android phone and tap <strong>Scan QR</strong> to connect over Wi-Fi (&lt;3 ms UDP).';
+    function renderPairedDevices(list) {
+      $('paired-count').textContent = `${list.length} device${list.length === 1 ? '' : 's'}`;
+      const box = $('paired-list');
+      box.replaceChildren();
+      if (!list.length) {
+        box.appendChild(el('span', { className: 'muted small' }, 'No paired devices yet. Generate a QR invite or manual code to pair a phone.'));
+        return;
       }
-      $('qr-text').textContent = targetText;
-      const svg = await fetch(`/api/qr?text=${encodeURIComponent(targetText)}&size=215`).then(r => r.text());
-      $('qr-box').innerHTML = svg;
+      for (const dev of list) {
+        const row = el('div', { className: 'list-row' });
+        const meta = el('div');
+        meta.appendChild(el('strong', null, dev.deviceName || 'Android Phone'));
+        const statusTxt = dev.connected
+          ? `Connected as Player ${dev.activeSlot} · Style: ${dev.style === 'xbox' ? 'Xbox' : 'PS'}`
+          : `Offline · Last slot: P${dev.lastSlot} · Style: ${dev.style === 'xbox' ? 'Xbox' : 'PS'}`;
+        meta.appendChild(el('div', { className: 'muted small' }, statusTxt));
+        row.appendChild(meta);
+        const actions = el('div', { style: 'display:flex;gap:6px' });
+        if (dev.connected && dev.activeSlot) {
+          actions.appendChild(el('button', { className: 'btn sm', onClick: () => disconnectPlayer(dev.activeSlot) }, 'Disconnect'));
+        }
+        actions.appendChild(el('button', { className: 'btn sm danger', onClick: () => forgetDevice(dev.deviceId) }, 'Forget'));
+        row.appendChild(actions);
+        box.appendChild(row);
+      }
+    }
+
+    let lastApkQrUrl = '';
+    function renderApkShare(apk) {
+      if (!apk) return;
+      const btn = $('btn-apk-toggle');
+      const status = $('apk-status');
+      const qrBox = $('apk-qr-box');
+      const urlEl = $('apk-url');
+      const shaWrap = $('apk-sha-wrap');
+
+      if (!apk.apkAvailable) {
+        btn.disabled = true;
+        btn.textContent = 'APK Not Found';
+        status.textContent = 'Build DualPad.apk or place it next to dualpad-pc.exe to share over Wi-Fi.';
+        qrBox.classList.add('hidden');
+        urlEl.classList.add('hidden');
+        shaWrap.classList.add('hidden');
+        return;
+      }
+      btn.disabled = false;
+      if (apk.enabled) {
+        btn.textContent = 'Disable APK Share';
+        btn.className = 'btn danger';
+        status.textContent = `Sharing enabled (expires in ${apk.expiresInSecs}s). Only DualPad.apk is exposed.`;
+        qrBox.classList.remove('hidden');
+        urlEl.classList.remove('hidden');
+        urlEl.textContent = apk.apkUrl;
+        if (apk.apkUrl !== lastApkQrUrl) {
+          lastApkQrUrl = apk.apkUrl;
+          loadQrInto(qrBox, apk.apkUrl, 215);
+        }
+      } else {
+        btn.textContent = 'Enable 10-min Share';
+        btn.className = 'btn primary';
+        status.textContent = 'Sharing is disabled.';
+        qrBox.classList.add('hidden');
+        urlEl.classList.add('hidden');
+        lastApkQrUrl = '';
+      }
+      if (apk.sha256) {
+        shaWrap.classList.remove('hidden');
+        $('apk-sha').textContent = apk.sha256;
+      } else {
+        shaWrap.classList.add('hidden');
+      }
     }
 
     async function loadInfo() {
-      info = await fetch('/api/info').then(r => r.json());
-      applyState(info);
-      const sel = $('sel-iface');
-      if (info.interfaces.length > 1) {
-        $('iface-wrap').classList.remove('hidden');
-        sel.innerHTML = '';
-        for (const i of info.interfaces) {
-          const opt = document.createElement('option');
-          opt.value = i.address;
-          opt.textContent = `${i.name} (${i.address})`;
-          if (i.address === info.activeIp) opt.selected = true;
-          sel.appendChild(opt);
+      try {
+        info = await fetch('/api/info').then(r => r.json());
+        applyState(info);
+        const sel = $('sel-iface');
+        if (info.interfaces && info.interfaces.length > 1) {
+          $('iface-wrap').classList.remove('hidden');
+          sel.replaceChildren();
+          for (const i of info.interfaces) {
+            const opt = el('option', { value: i.address }, `${i.name} (${i.address})`);
+            if (i.address === info.activeIp) opt.selected = true;
+            sel.appendChild(opt);
+          }
         }
+      } catch (e) {
+        setToastError('Could not load dashboard state from local server.');
       }
-      await refreshQr();
     }
 
-    window.updatePlayer = async (slot, patch) => {
-      await fetch(`/api/players/${slot}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(patch)
-      });
-    };
+    async function generateQrInvite() {
+      const slot = Number($('sel-qr-slot').value || 0);
+      const inv = await apiPost('/api/pair/qr', { prefSlot: slot });
+      activeQrUri = inv.qrUri;
+      qrExpiresAt = Date.now() + inv.expiresInSecs * 1000;
+      $('qr-text').classList.remove('hidden');
+      $('qr-text').textContent = `dualpad://${info?.activeIp || ''}:${info?.udpPort || 3460} (invite #${inv.inviteId}, single-use)`;
+      await loadQrInto($('qr-box'), inv.qrUri, 215);
+      updateCountdowns();
+    }
 
-    window.testRumble = (slot) => fetch(`/api/players/${slot}/rumble`, { method: 'POST' });
-    window.disconnectPlayer = (slot) => fetch(`/api/players/${slot}/disconnect`, { method: 'POST' });
+    async function generateManualCode() {
+      const data = await apiPost('/api/pair/manual', {});
+      manualExpiresAt = Date.now() + data.expiresInSecs * 1000;
+      $('manual-code-box').classList.remove('hidden');
+      $('manual-code-box').textContent = data.code;
+      $('manual-meta').textContent = `PC: ${data.host}:${data.udpPort}`;
+      updateCountdowns();
+    }
 
-    // --- Interactive Keyboard Key Customizer ---
+    function updateCountdowns() {
+      const now = Date.now();
+      if (qrExpiresAt > 0) {
+        const rem = Math.max(0, Math.round((qrExpiresAt - now) / 1000));
+        $('qr-expiry').textContent = rem > 0 ? `Expires in ${rem}s (single-use)` : 'Invite expired — generate a new QR code.';
+      }
+      if (manualExpiresAt > 0 && $('manual-meta').textContent) {
+        const rem = Math.max(0, Math.round((manualExpiresAt - now) / 1000));
+        const base = $('manual-meta').textContent.split(' · ')[0];
+        $('manual-meta').textContent = rem > 0 ? `${base} · expires in ${rem}s` : `${base} · code expired`;
+      }
+    }
+    setInterval(updateCountdowns, 1000);
+
+    const updatePlayer = (slot, patch) => apiPost(`/api/players/${slot}`, patch).catch(() => {});
+    const testRumble = (slot) => apiPost(`/api/players/${slot}/rumble`, {}).catch(() => {});
+    const disconnectPlayer = (slot) => apiPost(`/api/players/${slot}/disconnect`, {}).catch(() => {});
+    const forgetDevice = (deviceId) => apiPost('/api/devices/forget', { deviceId }).catch(() => {});
+    const approvePending = (requestId, slot) => apiPost('/api/pair/approve', { requestId, slot }).catch(() => {});
+    const rejectPending = (requestId) => apiPost('/api/pair/reject', { requestId }).catch(() => {});
+
+    // --- Keyboard Key Customizer ---
     let kmSlot = 1;
     let kmDraft = {};
     let kmListeningField = null;
-
-    const KM_FIELDS = [
-      ['up', 'Up / Stick ↑'], ['down', 'Down / Stick ↓'],
-      ['left', 'Left / Stick ←'], ['right', 'Right / Stick →'],
-      ['a', '× / A'], ['b', '○ / B'],
-      ['x', '□ / X'], ['y', '△ / Y'],
-      ['l1', 'L1 / LB'], ['r1', 'R1 / RB'],
-      ['l2', 'L2 / LT'], ['r2', 'R2 / RT'],
-      ['l3', 'L3 / LS'], ['r3', 'R3 / RS'],
-      ['start', 'OPT / START'], ['back', 'SHR / BACK']
-    ];
-
-    const KM_PRESETS = {
-      wasd: { up:'W', down:'S', left:'A', right:'D', a:'Space', b:'K', x:'J', y:'I', l1:'Q', r1:'E', l2:'LShift', r2:'L', l3:'Z', r3:'X', start:'Enter', back:'Tab' },
-      arrows: { up:'Up', down:'Down', left:'Left', right:'Right', a:'Numpad1', b:'Numpad2', x:'Numpad4', y:'Numpad5', l1:'Numpad7', r1:'Numpad9', l2:'Numpad0', r2:'Numpad3', l3:'Numpad6', r3:'Numpad8', start:'NumpadEnter', back:'Backspace' },
-      fifa: { up:'Up', down:'Down', left:'Left', right:'Right', a:'S', b:'D', x:'A', y:'W', l1:'Q', r1:'E', l2:'C', r2:'LShift', l3:'Z', r3:'X', start:'Esc', back:'Tab' },
-      blur: { up:'W', down:'S', left:'A', right:'D', a:'Space', b:'LShift', x:'LCtrl', y:'E', l1:'Q', r1:'R', l2:'S', r2:'W', l3:'F', r3:'C', start:'Esc', back:'Tab' }
-    };
 
     function mapDomKeyToName(e) {
       if (e.code === 'Space') return 'Space';
       if (e.code === 'Enter') return 'Enter';
       if (e.code === 'NumpadEnter') return 'NumpadEnter';
+      if (e.code === 'Delete') return 'Delete';
+      if (e.code === 'Insert') return 'Insert';
+      if (e.code === 'Home') return 'Home';
+      if (e.code === 'End') return 'End';
+      if (e.code === 'PageUp') return 'PageUp';
+      if (e.code === 'PageDown') return 'PageDown';
       if (e.code === 'ShiftLeft') return 'LShift';
       if (e.code === 'ShiftRight') return 'RShift';
       if (e.code === 'ControlLeft') return 'LCtrl';
@@ -530,49 +871,66 @@
 
     function renderKmGrid() {
       const grid = $('km-grid');
-      grid.innerHTML = KM_FIELDS.map(([k, lbl]) => {
-        const val = kmDraft[k] || 'Unbound';
+      grid.replaceChildren();
+      for (const [k, lbl] of KM_FIELDS) {
+        const row = el('div', { className: 'km-row' });
+        row.appendChild(el('span', { className: 'km-lbl' }, lbl));
+        const actions = el('div', { className: 'km-actions' });
         const active = kmListeningField === k;
-        return `
-          <div class="km-row">
-            <span class="km-lbl">${lbl}</span>
-            <button type="button" class="km-key-btn${active ? ' listening' : ''}" onclick="listenKmField('${k}')">
-              ${active ? 'Press key...' : val}
-            </button>
-          </div>`;
-      }).join('');
+        const val = kmDraft[k] || 'Unbound';
+        actions.appendChild(el('button', {
+          type: 'button',
+          className: `km-key-btn${active ? ' listening' : ''}`,
+          onClick: () => { kmListeningField = k; renderKmGrid(); }
+        }, active ? 'Press key...' : val));
+        actions.appendChild(el('button', {
+          type: 'button',
+          className: 'btn sm',
+          title: 'Unbind this control',
+          onClick: () => { kmDraft[k] = ''; kmListeningField = null; renderKmGrid(); }
+        }, 'Unbind'));
+        row.appendChild(actions);
+        grid.appendChild(row);
+      }
     }
 
-    window.openKeyMapper = (slot) => {
+    function openKeyMapper(slot) {
       kmSlot = slot;
       kmListeningField = null;
+      $('km-error').classList.add('hidden');
       const p = playersData.find(x => x.slot === slot);
       kmDraft = { ...(p?.settings?.keyMap || (slot === 1 ? KM_PRESETS.wasd : KM_PRESETS.arrows)) };
       $('km-title').textContent = `Customize Keyboard Keys — Player ${slot}`;
       renderKmGrid();
       $('km-modal').classList.remove('hidden');
-    };
+    }
 
-    window.closeKeyMapper = () => {
+    function closeKeyMapper() {
       kmListeningField = null;
       $('km-modal').classList.add('hidden');
-    };
+    }
 
-    window.listenKmField = (field) => {
-      kmListeningField = field;
-      renderKmGrid();
-    };
+    document.querySelectorAll('[data-preset]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        kmDraft = { ...KM_PRESETS[btn.dataset.preset] };
+        kmListeningField = null;
+        renderKmGrid();
+      });
+    });
 
-    window.applyKmPreset = (name) => {
-      kmDraft = { ...KM_PRESETS[name] };
+    $('btn-km-close').onclick = closeKeyMapper;
+    $('btn-km-cancel').onclick = closeKeyMapper;
+    $('btn-km-save').onclick = async () => {
       kmListeningField = null;
-      renderKmGrid();
-    };
-
-    window.saveKeyMapper = async () => {
-      kmListeningField = null;
-      await updatePlayer(kmSlot, { keyMap: kmDraft, outputMode: 'keyboard' });
-      closeKeyMapper();
+      try {
+        // Explicitly preserve current outputMode (do NOT override Xbox -> Keyboard).
+        await apiPost(`/api/players/${kmSlot}`, { keyMap: kmDraft });
+        closeKeyMapper();
+      } catch (e) {
+        const errEl = $('km-error');
+        errEl.textContent = e.message;
+        errEl.classList.remove('hidden');
+      }
     };
 
     window.addEventListener('keydown', (e) => {
@@ -581,9 +939,6 @@
       e.stopPropagation();
       if (e.key === 'Escape') {
         kmListeningField = null;
-      } else if (e.key === 'Delete') {
-        kmDraft[kmListeningField] = '';
-        kmListeningField = null;
       } else {
         kmDraft[kmListeningField] = mapDomKeyToName(e);
         kmListeningField = null;
@@ -591,39 +946,60 @@
       renderKmGrid();
     });
 
-    $('btn-swap').onclick = () => fetch('/api/swap', { method: 'POST' });
-    $('sel-qr-slot').onchange = refreshQr;
+    $('btn-swap').onclick = () => apiPost('/api/swap', {}).catch(() => {});
+    $('btn-new-qr').onclick = () => generateQrInvite().catch(() => {});
+    $('btn-new-manual').onclick = () => generateManualCode().catch(() => {});
+    $('btn-apk-toggle').onclick = () => {
+      const wantEnable = !(latestPayload?.apkShare?.enabled);
+      apiPost('/api/apk/share', { enabled: wantEnable }).catch(() => {});
+    };
     $('sel-iface').onchange = async (e) => {
-      await fetch('/api/network', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ selectedIp: e.target.value })
-      });
-      await loadInfo();
+      try {
+        await apiPost('/api/network', { selectedIp: e.target.value });
+        await loadInfo();
+      } catch {}
     };
 
     $('qr-tab-seg').onclick = (e) => {
       const btn = e.target.closest('button');
       if (!btn) return;
-      qrTab = btn.dataset.tab;
+      currentTab = btn.dataset.tab;
       document.querySelectorAll('#qr-tab-seg button').forEach(b => b.classList.toggle('active', b === btn));
-      refreshQr();
+      $('tab-connect').classList.toggle('hidden', currentTab !== 'connect');
+      $('tab-manual').classList.toggle('hidden', currentTab !== 'manual');
+      $('tab-apk').classList.toggle('hidden', currentTab !== 'apk');
     };
 
+    let wsTimer = null;
     function connectWs() {
+      const pill = $('ws-pill');
+      pill.textContent = 'Connecting...';
+      pill.className = 'pill amber';
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
       const ws = new WebSocket(`${proto}//${location.host}/ws`);
+      ws.onopen = () => {
+        pill.textContent = 'Dashboard Live';
+        pill.className = 'pill green';
+      };
       ws.onmessage = (ev) => {
         try {
           const msg = JSON.parse(ev.data);
           if (msg.event === 'state' && msg.payload) applyState(msg.payload);
         } catch {}
       };
-      ws.onclose = () => setTimeout(connectWs, 1500);
+      ws.onclose = () => {
+        pill.textContent = 'Reconnecting...';
+        pill.className = 'pill red';
+        clearTimeout(wsTimer);
+        wsTimer = setTimeout(connectWs, 1500);
+      };
+      ws.onerror = () => ws.close();
     }
 
-    loadInfo();
-    connectWs();
+    loadInfo().then(() => {
+      connectWs();
+      generateQrInvite().catch(() => {});
+    });
   </script>
 </body>
 </html>

@@ -1,0 +1,482 @@
+use crate::network::{file_sha256_hex, render_qr_svg};
+use crate::protocol::NOTICE_MANUAL_DISCONNECT;
+use crate::session::{AppState, PlayerSettingsPatch};
+use axum::body::Body;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use futures_util::{SinkExt, StreamExt};
+use serde::Deserialize;
+use std::sync::Arc;
+use subtle::ConstantTimeEq;
+use tokio::sync::broadcast::error::RecvError;
+
+const SETTINGS_HTML: &str = include_str!("../web/settings.html");
+
+fn is_loopback_host(host: &str, expected_port: u16) -> bool {
+    let trimmed = host.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let (hostname, port_opt) = if let Some(rest) = trimmed.strip_prefix('[') {
+        match rest.split_once(']') {
+            Some((h, after)) => (h, after.strip_prefix(':')),
+            None => return false,
+        }
+    } else if let Some((h, p)) = trimmed.rsplit_once(':') {
+        (h, Some(p))
+    } else {
+        (trimmed, None)
+    };
+    let host_ok = hostname.eq_ignore_ascii_case("127.0.0.1")
+        || hostname.eq_ignore_ascii_case("localhost")
+        || hostname == "::1";
+    if !host_ok {
+        return false;
+    }
+    if expected_port == 0 {
+        return true;
+    }
+    match port_opt {
+        Some(p) => p
+            .parse::<u16>()
+            .map(|v| v == expected_port)
+            .unwrap_or(false),
+        None => expected_port == 80,
+    }
+}
+
+fn is_loopback_origin(origin: &str, expected_port: u16) -> bool {
+    if let Some(rest) = origin.strip_prefix("http://") {
+        is_loopback_host(rest, expected_port)
+    } else {
+        false
+    }
+}
+
+fn json_err(status: StatusCode, msg: impl Into<String>) -> Response {
+    (status, Json(serde_json::json!({ "error": msg.into() }))).into_response()
+}
+
+async fn admin_security_middleware(
+    State(state): State<Arc<AppState>>,
+    req: Request<Body>,
+    next: Next,
+) -> Response {
+    let headers = req.headers();
+    let host_ok = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(|h| is_loopback_host(h, state.http_port))
+        .unwrap_or(false);
+    if !host_ok {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "Admin dashboard accepts loopback Host headers only",
+        );
+    }
+
+    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+        if !is_loopback_origin(origin, state.http_port) {
+            return json_err(StatusCode::FORBIDDEN, "Cross-origin request rejected");
+        }
+    }
+
+    if req.method() == Method::POST {
+        let provided = headers
+            .get("x-dualpad-token")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        let valid = provided.len() == state.admin_token.len()
+            && bool::from(provided.as_bytes().ct_eq(state.admin_token.as_bytes()));
+        if !valid {
+            return json_err(
+                StatusCode::FORBIDDEN,
+                "Missing or invalid local dashboard session token",
+            );
+        }
+    }
+
+    let mut resp = next.run(req).await;
+    let out_headers = resp.headers_mut();
+    out_headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    out_headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    out_headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    if !out_headers.contains_key(header::CACHE_CONTROL) {
+        out_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    resp
+}
+
+async fn settings_page(State(state): State<Arc<AppState>>) -> Response {
+    let html = SETTINGS_HTML.replace("__DUALPAD_ADMIN_TOKEN__", &state.admin_token);
+    let mut resp = Html(html).into_response();
+    let csp = format!(
+        "default-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self' ws://127.0.0.1:{} ws://localhost:{}",
+        state.http_port, state.http_port
+    );
+    if let Ok(val) = HeaderValue::from_str(&csp) {
+        resp.headers_mut()
+            .insert(header::CONTENT_SECURITY_POLICY, val);
+    }
+    resp
+}
+
+async fn api_info(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let (ip, ifaces) = state.refresh_active_ip();
+    let mut payload = state.state_payload();
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("httpPort".into(), serde_json::json!(state.http_port));
+        obj.insert("udpPort".into(), serde_json::json!(state.udp_port));
+        obj.insert("apkPort".into(), serde_json::json!(state.apk_port));
+        obj.insert("activeIp".into(), serde_json::json!(ip));
+        obj.insert("interfaces".into(), serde_json::json!(ifaces));
+    }
+    Json(payload)
+}
+
+#[derive(Deserialize)]
+struct QrQuery {
+    text: Option<String>,
+    size: Option<u32>,
+}
+
+async fn api_qr(Query(q): Query<QrQuery>) -> Response {
+    let Some(text) = q.text else {
+        return json_err(StatusCode::BAD_REQUEST, "Missing text query parameter");
+    };
+    let size = q.size.unwrap_or(220);
+    match render_qr_svg(&text, size) {
+        Ok(svg) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "image/svg+xml; charset=utf-8"),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+            svg,
+        )
+            .into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NetworkPatch {
+    selected_ip: String,
+}
+
+async fn api_network(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<NetworkPatch>,
+) -> Response {
+    match state.set_selected_ip(&body.selected_ip) {
+        Ok(ip) => {
+            state.broadcast_state();
+            Json(serde_json::json!({
+                "ok": true,
+                "activeIp": ip,
+                "apkShare": state.apk_share_status(),
+            }))
+            .into_response()
+        }
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct QrInviteRequest {
+    pref_slot: Option<u8>,
+}
+
+async fn api_pair_qr(
+    State(state): State<Arc<AppState>>,
+    body: Option<Json<QrInviteRequest>>,
+) -> Json<serde_json::Value> {
+    let pref_slot = body.and_then(|b| b.pref_slot).unwrap_or(0);
+    let inv = state.create_qr_invite(pref_slot);
+    Json(serde_json::json!(inv))
+}
+
+async fn api_pair_manual(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    Json(serde_json::json!(state.create_manual_code()))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ApproveRequest {
+    request_id: String,
+    slot: usize,
+}
+
+async fn api_pair_approve(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<ApproveRequest>,
+) -> Response {
+    match state
+        .approve_pending_manual(&body.request_id, body.slot)
+        .await
+    {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => json_err(StatusCode::CONFLICT, e),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RejectRequest {
+    request_id: String,
+}
+
+async fn api_pair_reject(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<RejectRequest>,
+) -> Response {
+    match state.reject_pending_manual(&body.request_id).await {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => json_err(StatusCode::NOT_FOUND, e),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ForgetDeviceRequest {
+    device_id: String,
+}
+
+async fn api_forget_device(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<ForgetDeviceRequest>,
+) -> Response {
+    match state.forget_device(&body.device_id).await {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => json_err(StatusCode::NOT_FOUND, e),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ApkShareRequest {
+    enabled: bool,
+}
+
+async fn api_apk_share(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<ApkShareRequest>,
+) -> Response {
+    match state.set_apk_share_enabled(body.enabled) {
+        Ok(status) => Json(serde_json::json!(status)).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn api_update_player(
+    State(state): State<Arc<AppState>>,
+    Path(slot): Path<usize>,
+    Json(patch): Json<PlayerSettingsPatch>,
+) -> Response {
+    match state.update_player(slot, patch).await {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn api_swap_players(State(state): State<Arc<AppState>>) -> Response {
+    match state.swap_players().await {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn api_test_rumble(State(state): State<Arc<AppState>>, Path(slot): Path<usize>) -> Response {
+    match state.test_rumble(slot).await {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn api_disconnect_player(
+    State(state): State<Arc<AppState>>,
+    Path(slot): Path<usize>,
+) -> Response {
+    match state.disconnect_slot(slot, NOTICE_MANUAL_DISCONNECT).await {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn ws_handler(
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+    State(state): State<Arc<AppState>>,
+) -> Response {
+    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+        if !is_loopback_origin(origin, state.http_port) {
+            return json_err(StatusCode::FORBIDDEN, "WebSocket origin rejected");
+        }
+    }
+    ws.on_upgrade(move |socket| handle_ws(socket, state))
+        .into_response()
+}
+
+async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
+    let (mut sender, mut receiver) = socket.split();
+    let mut rx = state.ws_tx.subscribe();
+
+    let initial = serde_json::json!({
+        "event": "state",
+        "payload": state.state_payload(),
+    })
+    .to_string();
+    if sender.send(Message::Text(initial.into())).await.is_err() {
+        return;
+    }
+
+    let state_for_send = state.clone();
+    let mut send_task = tokio::spawn(async move {
+        loop {
+            match rx.recv().await {
+                Ok(txt) => {
+                    if sender.send(Message::Text(txt.into())).await.is_err() {
+                        break;
+                    }
+                }
+                Err(RecvError::Lagged(_)) => {
+                    // Resynchronize lagged dashboard client with latest authoritative snapshot.
+                    let snap = serde_json::json!({
+                        "event": "state",
+                        "payload": state_for_send.state_payload(),
+                    })
+                    .to_string();
+                    if sender.send(Message::Text(snap.into())).await.is_err() {
+                        break;
+                    }
+                }
+                Err(RecvError::Closed) => break,
+            }
+        }
+    });
+
+    let mut recv_task = tokio::spawn(async move {
+        while let Some(Ok(msg)) = receiver.next().await {
+            if matches!(msg, Message::Close(_)) {
+                break;
+            }
+        }
+    });
+
+    tokio::select! {
+        _ = (&mut send_task) => recv_task.abort(),
+        _ = (&mut recv_task) => send_task.abort(),
+    }
+}
+
+pub fn build_admin_router(state: Arc<AppState>) -> Router {
+    Router::new()
+        .route("/", get(settings_page))
+        .route("/api/info", get(api_info))
+        .route("/api/qr", get(api_qr))
+        .route("/api/network", post(api_network))
+        .route("/api/pair/qr", post(api_pair_qr))
+        .route("/api/pair/manual", post(api_pair_manual))
+        .route("/api/pair/approve", post(api_pair_approve))
+        .route("/api/pair/reject", post(api_pair_reject))
+        .route("/api/devices/forget", post(api_forget_device))
+        .route("/api/apk/share", post(api_apk_share))
+        .route("/api/players/{slot}", post(api_update_player))
+        .route("/api/players/{slot}/rumble", post(api_test_rumble))
+        .route(
+            "/api/players/{slot}/disconnect",
+            post(api_disconnect_player),
+        )
+        .route("/api/swap", post(api_swap_players))
+        .route("/ws", get(ws_handler))
+        .layer(DefaultBodyLimit::max(64 * 1024))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            admin_security_middleware,
+        ))
+        .with_state(state)
+}
+
+async fn download_apk(State(state): State<Arc<AppState>>) -> Response {
+    if !state.is_apk_share_enabled() {
+        return (
+            StatusCode::FORBIDDEN,
+            "APK sharing is currently disabled. Enable it from the DualPad PC dashboard.",
+        )
+            .into_response();
+    }
+    let Some(path) = state.apk_path.as_ref() else {
+        return (StatusCode::NOT_FOUND, "DualPad.apk not found").into_response();
+    };
+    if !path.is_file()
+        || path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| !e.eq_ignore_ascii_case("apk"))
+            .unwrap_or(true)
+    {
+        return (StatusCode::NOT_FOUND, "Invalid APK path").into_response();
+    }
+    match tokio::fs::read(path).await {
+        Ok(bytes) => (
+            StatusCode::OK,
+            [
+                (
+                    header::CONTENT_TYPE,
+                    "application/vnd.android.package-archive",
+                ),
+                (
+                    header::CONTENT_DISPOSITION,
+                    "attachment; filename=\"DualPad.apk\"",
+                ),
+                (header::CACHE_CONTROL, "no-store"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+async fn download_apk_sha256(State(state): State<Arc<AppState>>) -> Response {
+    if !state.is_apk_share_enabled() {
+        return (StatusCode::FORBIDDEN, "APK sharing is currently disabled").into_response();
+    }
+    let Some(path) = state.apk_path.as_ref() else {
+        return (StatusCode::NOT_FOUND, "DualPad.apk not found").into_response();
+    };
+    match file_sha256_hex(path) {
+        Ok(hex) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+            format!("{hex}  DualPad.apk\n"),
+        )
+            .into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+    }
+}
+
+/// Isolated LAN router serving ONLY the APK and its SHA-256 checksum when sharing is enabled.
+pub fn build_apk_router(state: Arc<AppState>) -> Router {
+    Router::new()
+        .route("/download/DualPad.apk", get(download_apk))
+        .route("/download/DualPad.apk.sha256", get(download_apk_sha256))
+        .with_state(state)
+}
