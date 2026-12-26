@@ -1,0 +1,82 @@
+name: Release Preparation (Draft Only)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Release build (Windows)
+        working-directory: pc
+        run: cargo build --release --locked
+      - name: Optional Windows Authenticode signing
+        if: ${{ env.WIN_CERT_PFX_BASE64 != '' }}
+        env:
+          WIN_CERT_PFX_BASE64: ${{ secrets.WIN_CERT_PFX_BASE64 }}
+          WIN_CERT_PASS: ${{ secrets.WIN_CERT_PASS }}
+        shell: pwsh
+        run: |
+          Write-Host "Configure signtool with your protected release certificate before publishing."
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-windows
+          path: |
+            pc/target/release/dualpad-pc.exe
+            start.bat
+
+  build-android:
+    runs-on: ubuntu-24.04
+    environment: release-signing
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Install Android deps
+        run: sudo apt-get update && sudo apt-get install -y libzxing-core-java
+      - name: Ensure Android SDK 34 & Build Tools 35.0.0
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;35.0.0" >/dev/null
+      - name: Build APK (signed only when release environment secrets are configured)
+        env:
+          DUALPAD_KEYSTORE_BASE64: ${{ secrets.DUALPAD_KEYSTORE_BASE64 }}
+          DUALPAD_KEYSTORE_PASS: ${{ secrets.DUALPAD_KEYSTORE_PASS }}
+          DUALPAD_KEY_ALIAS: ${{ secrets.DUALPAD_KEY_ALIAS }}
+        run: |
+          if [[ -n "$DUALPAD_KEYSTORE_BASE64" && -n "$DUALPAD_KEYSTORE_PASS" ]]; then
+            TMP_KS="$(mktemp)"
+            trap 'rm -f "$TMP_KS"' EXIT
+            echo "$DUALPAD_KEYSTORE_BASE64" | base64 -d > "$TMP_KS"
+            DUALPAD_KEYSTORE="$TMP_KS" bash scripts/build-apk.sh --out dist/DualPad.apk
+          else
+            bash scripts/build-apk.sh --unsigned --out dist/DualPad-unsigned.apk
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-android
+          path: dist/*.apk
+
+  package-checksums:
+    needs: [build-windows, build-android]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: staged
+      - name: Compute SHA256SUMS.txt
+        run: |
+          find staged -type f | sort | xargs sha256sum > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-checksums
+          path: SHA256SUMS.txt
