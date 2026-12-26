@@ -91,8 +91,28 @@ apksigner sign \
   --ks /path/to/your-release.jks \
   --ks-key-alias dualpad \
   --out DualPad-v1.1.0.apk \
-  dist/DualPad-v1.1.0/android/DualPad-v1.1.0-unsigned.apk
+  dist/unsigned/DualPad-v1.1.0-unsigned.apk
 apksigner verify --verbose DualPad-v1.1.0.apk
 ```
 
 To preserve in-place upgrades from DualPad v1.0, sign v1.1.0 with the **exact same keystore** that signed v1.0. Never commit `.jks` or `.keystore` files to Git.
+
+---
+
+## 4. Packaging the RC Testing Bundle (`scripts/package-dist.sh`)
+
+```bash
+bash scripts/package-dist.sh \
+  --win-exe pc/target/x86_64-pc-windows-gnu/release/dualpad-pc.exe
+```
+
+Outputs:
+- `dist/DualPad-v1.1.0/`:
+  - `windows/dualpad-pc.exe` (UNSIGNED) and `windows/start.bat` (adjacent)
+  - `android/DualPad.apk` (**development-signed** ephemeral key for RC testing only)
+  - `docs/` (including `INSTALL.md`, `RELEASE-NOTES.md`, `CHANGELOG.md`, `TROUBLESHOOTING.md`, `security.md`, `protocol-v1.1.md`, `migration-v1.1.md`, `testing.md`)
+  - `SHA256SUMS.txt` (relative paths verified via `sha256sum -c`)
+- `dist/unsigned/DualPad-v1.1.0-unsigned.apk` (+ `.sha256`), kept separately for production signing.
+
+`windows/dualpad-pc.exe` automatically discovers `../android/DualPad.apk` without requiring `DUALPAD_APK_PATH` and never auto-selects an `*unsigned*.apk`.
+

@@ -16,19 +16,21 @@ cargo build --release --locked
 
 Observed results:
 - `cargo fmt --check`: **PASS**
-- `cargo clippy --locked --all-targets -- -D warnings`: **PASS** (0 warnings)
-- Rust unit tests (`src/lib.rs`): **21 passed, 0 failed** (0.01 s)
+- `cargo clippy --locked --all-targets -- -D warnings` (Linux & `x86_64-pc-windows-gnu`): **PASS** (0 warnings)
+- Rust unit tests (`src/lib.rs`): **31 passed, 0 failed** (0.08 s)
   - Scaled radial deadzones (center, boundary smoothness, ±32767/-32768 extremes, diagonals, circular sweep isotropy, clamping)
-  - Config validation, legacy migration (preserving original file), corrupt JSON backup/recovery
+  - Config validation, legacy migration (preserving original file, omitting `l3`/`r3`), corrupt JSON backup/recovery, corrupt/invalid legacy notice, `resolve_apk_path_from()` discovering `DualPad-v1.1.0/windows/dualpad-pc.exe` → `../android/DualPad.apk` without `DUALPAD_APK_PATH` while never auto-selecting `*unsigned*.apk`
   - Keyboard extended keys & Arrow/Numpad/`NumpadEnter` distinction, preset validity & zero P2 collision, shared ref-counted ownership, partial `SendInput` failure accounting
   - Network RFC1918 `172.16/12` accuracy, adapter scoring, QR SVG validation
   - Protocol v1.1 golden vectors byte-for-byte match (`docs/fixtures/protocol_v1_1_vectors.json`), tampered MAC, malformed length, and legacy v1.0 detection
-  - ViGEmBus `MockVigemManager` & `UnsupportedVigemManager`
+  - ViGEmBus `MockVigemManager`, `UnsupportedVigemManager`, and **8 deterministic delayed-worker `QueuedVigemManager` tests** (rapid press/release, 5x quick taps, simultaneous button/trigger combos, analog coalescing during digital transitions, player swap discarding old-generation reports, disconnect preempting queued gameplay reports, queue overflow recovery, shutdown preemption)
   - Session single-use QR invite reuse rejection, legacy warning flag, invalid patch rejection
-- Rust integration tests (`tests/integration_v1_1.rs`): **8 passed, 0 failed** (0.02 s)
+- Rust integration tests (`tests/integration_v1_1.rs`): **10 passed, 0 failed** (0.12 s)
   - Two independent players, third-device occupied-slot rejection, forced-slot P1 ↔ P2 swap, duplicate/out-of-order rejection, clean disconnect, persistent manual dashboard disconnect (background ping cannot recreate session)
   - Pings never keeping stale input alive, watchdog neutralizing Xbox report + sending stop-rumble `STATUS_EVENT` (`0x82`, `style=0xFF`), phone `STYLE_UPDATE` sync
   - Manual 6-digit pairing → pending approval → PC approve → device key unwrap → Forget Device revokes active session & blocks reconnect
+  - Idempotent duplicate `PAIR_REQ` retry cache across QR and Reconnect (constant-time `req_tag` checked) and purge on Forget Device
+  - End-to-end `AppState` + delayed `QueuedVigemManager` swap & disconnect never leaking stale reports
   - Shared keyboard mode & Xbox mode-switch release leaving P2 key held
   - ViGEmBus plug-in failure surfacing error without silently switching to keyboard mode
   - Admin `Host` & CSRF rejection, isolated APK listener blocking `/api/info`, gating download when disabled, serving APK when enabled
@@ -47,17 +49,20 @@ javac --release 11 -encoding UTF-8 \
   src/com/dualpad/controller/MultiTouchState.java \
   src/com/dualpad/controller/MotionSteerLogic.java \
   src/com/dualpad/controller/TxScheduler.java \
+  src/com/dualpad/controller/UdpGamepadClient.java \
   test/com/dualpad/controller/DualPadUnitTests.java
 java -cp "build/test:/usr/share/java/junit4.jar:/usr/share/java/hamcrest-core.jar" \
   org.junit.runner.JUnitCore com.dualpad.controller.DualPadUnitTests
 ```
-Observed results: **6 passed, 0 failed** (0.066 s). Verified byte-for-byte cross-language agreement with Python/Rust golden protocol vectors, QR & manual validation, 8-way D-Pad cardinals/diagonals/deadzone, ref-counted multi-touch & toggle reset, reverse-landscape motion steering & calibration, and `TxScheduler` digital-tap preservation with analog coalescing.
+Observed results: **12 passed, 0 failed** (0.133 s). Verified:
+- Byte-for-byte cross-language agreement with Python/Rust golden protocol vectors, QR & manual validation, 8-way D-Pad cardinals/diagonals/deadzone, ref-counted multi-touch & toggle reset, reverse-landscape motion steering & calibration, and `TxScheduler` digital-tap preservation with analog coalescing.
+- `UdpGamepadClient` pause/resume state machine (`PAUSED` invalidates credentials and resumes with fresh reconnect + neutral report; initial `onResume()` during QR pairing does not clobber active invite; `PAIR_MODE_RECONNECT` uses `deviceKey`; manual disconnect persists across pause/resume until `manualReconnect()`; forgotten devices stay `AUTH_FAILED` across pause/resume/manual reconnect; rapid pause/resume & delayed old-session `PAIR_ACK`/`DISCONNECT_NOTICE` cannot corrupt state; deterministic fake `NanoClock` checks for `TxScheduler.poll`, 33 ms refresh, 1200 ms ping + RTT, 8000 ms stale session timeout, and 1 s → 2 s → 4 s reconnect backoff).
 
-### Dashboard & Security Tests
+### Dashboard & Distribution Security Tests
 ```bash
 node --test pc/tests/dashboard.test.mjs
 ```
-Observed results: **2 passed, 0 failed** (0.21 s). Verified static XSS/bug-fix invariants (`no .innerHTML`, `X-DualPad-Token`, `<img>` QR rendering, `0..45%` deadzone slider + drag guard, disabled Xbox option when ViGEm unavailable, bindable `Delete` + `Unbind`, preserved `outputMode`) plus live HTTP/WS server enforcement (CSP, 64-hex CSRF token, 403 on missing token & cross-origin, QR SVG content-type, 400 on XSS keyMap & invalid deadzone, deadzone persistence, isolated APK listener, WebSocket initial snapshot).
+Observed results: **3 passed, 0 failed** (0.36 s). Verified static XSS/bug-fix invariants (`no .innerHTML`, `X-DualPad-Token`, `<img>` QR rendering, `0..45%` deadzone slider + drag guard, disabled Xbox option when ViGEm unavailable, bindable `Delete` + `Unbind`, preserved `outputMode`), live HTTP/WS server enforcement (CSP, 64-hex CSRF token, 403 on missing token & cross-origin, QR SVG content-type, 400 on XSS keyMap & invalid deadzone, deadzone persistence, isolated APK listener, WebSocket initial snapshot), and **extracted `DualPad-v1.1.0/` layout discovery without `DUALPAD_APK_PATH`** (serving matching download bytes, QR SVG, and SHA-256 checksum).
 
 ---
 

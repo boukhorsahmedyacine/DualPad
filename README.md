@@ -77,8 +77,8 @@ cargo build --release --locked
 DualPad/
 ├── android/            # Native Java Android app + pure-Java core modules + JUnit 4 tests
 ├── pc/                 # Rust Axum/Tokio hub (ViGEmBus workers, shared keyboard, embedded dashboard)
-├── scripts/            # Linux/CI APK build script
-├── .github/workflows/  # CI and draft-only release preparation workflows
+├── scripts/            # Linux/CI APK build & RC packaging scripts
+├── .github/workflows/  # CI (incl. Windows launcher smoke & bundle verify) and draft-only release workflows
 ├── docs/               # Protocol, security, migration, building, testing, troubleshooting
 ├── build-apk.ps1       # Hardened Windows APK build script
 ├── start.bat           # Hardened Windows launcher / builder
@@ -95,7 +95,18 @@ DualPad/
 - [v1.1 Verification Tracker](docs/v1.1-verification.md)
 
 ## Release Artifacts
-Generated release binaries are no longer committed to Git source control; package/download them from GitHub Releases (staged locally in `dist/DualPad-v1.1.0/` during development).
+Generated release binaries are no longer committed to Git source control; package/download them from GitHub Actions / GitHub Releases. The RC testing bundle layout is:
+```text
+DualPad-v1.1.0/
+├── windows/
+│   ├── dualpad-pc.exe   # UNSIGNED
+│   └── start.bat        # adjacent; launches without Rust installed
+├── android/
+│   └── DualPad.apk      # DEVELOPMENT-SIGNED testing APK (unsigned APK kept separately at dist/unsigned/)
+├── docs/
+└── SHA256SUMS.txt
+```
+`windows/dualpad-pc.exe` automatically discovers `../android/DualPad.apk` without `DUALPAD_APK_PATH`.
 
 ## License
 [MIT](LICENSE)
