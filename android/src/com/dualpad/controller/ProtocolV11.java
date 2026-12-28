@@ -23,6 +23,7 @@ public final class ProtocolV11 {
     public static final byte MAGIC_1 = 'P';
     public static final int PROTOCOL_VERSION = 0x11;
     public static final int QR_URI_VERSION = 2;
+    public static final int MAX_PLAYERS = 4;
     public static final int TAG_LEN = 16;
 
     public static final int MSG_PAIR_REQ = 0x01;
@@ -200,7 +201,7 @@ public final class ProtocolV11 {
         ByteBuffer bb = ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN);
         writeHeader(bb, MSG_PAIR_REQ);
         bb.put((byte) (pairMode & 0xFF));
-        bb.put((byte) Math.max(0, Math.min(2, prefSlot)));
+        bb.put((byte) Math.max(0, Math.min(MAX_PLAYERS, prefSlot)));
         bb.put((byte) (initialStyle == STYLE_XBOX ? STYLE_XBOX : STYLE_PS));
         bb.put((byte) (flags & 0xFF));
         bb.putLong(inviteId);
@@ -510,7 +511,7 @@ public final class ProtocolV11 {
             }
             URI uri = URI.create(raw.trim());
             if (!"dualpad".equalsIgnoreCase(uri.getScheme())) {
-                throw new IllegalArgumentException("Expected dualpad:// QR code (update PC hub to v1.1.0)");
+                throw new IllegalArgumentException("Expected dualpad:// QR code (update PC hub to v1.2.0-beta.1)");
             }
             String host = uri.getHost();
             if (!isValidHost(host)) {
@@ -523,7 +524,7 @@ public final class ProtocolV11 {
             Map<String, String> params = parseQuery(uri.getRawQuery());
             String vStr = params.get("v");
             if (!String.valueOf(QR_URI_VERSION).equals(vStr)) {
-                throw new IllegalArgumentException("Unsupported QR protocol version; update both DualPad apps to v1.1.0");
+                throw new IllegalArgumentException("Unsupported QR protocol version; update both DualPad apps to v1.2.0-beta.1");
             }
             String idHex = params.get("id");
             if (idHex == null || !idHex.matches("[0-9a-fA-F]{16}")) {
@@ -541,8 +542,8 @@ public final class ProtocolV11 {
             int slot = 0;
             if (params.containsKey("slot")) {
                 slot = Integer.parseInt(params.get("slot"));
-                if (slot < 0 || slot > 2) {
-                    throw new IllegalArgumentException("Player slot must be 0, 1, or 2");
+                if (slot < 0 || slot > MAX_PLAYERS) {
+                    throw new IllegalArgumentException("Player slot must be between 0 and " + MAX_PLAYERS);
                 }
             }
             return new ConnectionConfig(PAIR_MODE_QR, host, port, slot, inviteId, secret, null);
@@ -561,8 +562,8 @@ public final class ProtocolV11 {
             if (port < 1 || port > 65535) {
                 throw new IllegalArgumentException("UDP port must be between 1 and 65535");
             }
-            if (prefSlot < 0 || prefSlot > 2) {
-                throw new IllegalArgumentException("Invalid player slot preference");
+            if (prefSlot < 0 || prefSlot > MAX_PLAYERS) {
+                throw new IllegalArgumentException("Invalid player slot preference (expected 0.." + MAX_PLAYERS + ")");
             }
             String cleanCode = code == null ? "" : code.trim();
             if (!cleanCode.matches("\\d{6}")) {
@@ -585,7 +586,7 @@ public final class ProtocolV11 {
             if (port < 1 || port > 65535) {
                 throw new IllegalArgumentException("UDP port must be between 1 and 65535");
             }
-            int slot = Math.max(0, Math.min(2, prefSlot));
+            int slot = Math.max(0, Math.min(MAX_PLAYERS, prefSlot));
             return new ConnectionConfig(PAIR_MODE_RECONNECT, host.trim(), port, slot, 0L, null, null);
         }
 

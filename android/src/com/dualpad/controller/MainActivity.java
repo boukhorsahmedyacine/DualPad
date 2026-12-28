@@ -54,7 +54,7 @@ public class MainActivity extends Activity {
         root.addView(title);
 
         TextView sub = new TextView(this);
-        sub.setText("v1.1.0-beta.1 · Authenticated 2-Player Wi-Fi Gamepad");
+        sub.setText("v1.2.0-beta.1 · Authenticated 4-Player Wi-Fi Gamepad");
         sub.setTextSize(13f);
         sub.setTextColor(0xFF94A3B8);
         sub.setGravity(Gravity.CENTER);
@@ -94,8 +94,15 @@ public class MainActivity extends Activity {
 
         addSpacer(root, dp(10));
         root.addView(makeLabel("Preferred Player Slot"));
-        slotSpinner = makeSpinner(new String[]{"Auto-Assign (First free)", "Player 1", "Player 2"});
-        slotSpinner.setSelection(clampInt(prefs.getInt("slot", 0), 0, 2));
+        slotSpinner = makeSpinner(new String[]{
+                "Auto-Assign (Recommended)",
+                "Port 1 (Player 1)",
+                "Port 2 (Player 2)",
+                "Port 3 (Player 3)",
+                "Port 4 (Player 4)"
+        });
+        slotSpinner.setContentDescription("dualpad_slot_spinner");
+        slotSpinner.setSelection(clampInt(prefs.getInt("slot", 0), 0, ProtocolV11.MAX_PLAYERS));
         root.addView(slotSpinner);
 
         addSpacer(root, dp(10));
@@ -157,7 +164,7 @@ public class MainActivity extends Activity {
             ProtocolV11.ConnectionConfig cfg = ProtocolV11.ConnectionConfig.parseQrUri(qr);
             ipInput.setText(cfg.host);
             portInput.setText(String.valueOf(cfg.port));
-            slotSpinner.setSelection(clampInt(cfg.prefSlot, 0, 2));
+            slotSpinner.setSelection(clampInt(cfg.prefSlot, 0, ProtocolV11.MAX_PLAYERS));
             saveAndLaunch(cfg);
         } catch (Exception e) {
             Toast.makeText(this, "Invalid QR: " + e.getMessage(), Toast.LENGTH_LONG).show();

@@ -770,4 +770,182 @@ public class DualPadUnitTests {
         assertEquals(RumbleLogic.Action.STOP, rumble.checkTimeout());
         assertFalse(rumble.isActive());
     }
+
+    @Test
+    public void analogTriggerComputesPressureDigitalModeAndMultiPointer() {
+        AnalogTriggerLogic trig = new AnalogTriggerLogic();
+        assertEquals(AnalogTriggerLogic.MODE_ANALOG, trig.getMode());
+        assertEquals(0, trig.computePressure(0.01f)); // release snap
+        assertEquals(255, trig.computePressure(0.99f)); // full snap
+        int mid = trig.computePressure(0.5f);
+        assertTrue("Expected mid pressure ~128, got " + mid, mid >= 125 && mid <= 130);
+
+        assertTrue(trig.pressLeft(1, 0.4f));
+        assertTrue(trig.pressRight(2, 0.8f));
+        assertTrue(trig.isPointerTracking(1));
+        assertTrue(trig.isPointerTracking(2));
+        assertFalse(trig.isPointerTracking(3));
+        assertTrue(trig.getLeftValue() > 0 && trig.getLeftValue() < 255);
+        assertTrue(trig.getRightValue() > trig.getLeftValue());
+
+        // Move left pointer only; right stays untouched
+        int rBefore = trig.getRightValue();
+        assertTrue(trig.movePointer(1, 0.9f, 0.0f));
+        assertTrue(trig.getLeftValue() > 200);
+        assertEquals(rBefore, trig.getRightValue());
+
+        assertTrue(trig.releasePointer(1));
+        assertEquals(0, trig.getLeftValue());
+        assertEquals(rBefore, trig.getRightValue());
+        assertTrue(trig.reset());
+        assertEquals(0, trig.getRightValue());
+
+        trig.setMode(AnalogTriggerLogic.MODE_DIGITAL);
+        assertEquals(255, trig.computePressure(0.05f));
+    }
+
+    @Test
+    public void buttonModeLogicSupportsHoldToggleTurboRatesAndReset() {
+        FakeClock clock = new FakeClock();
+        ButtonModeLogic b = new ButtonModeLogic(4, clock::nanoTime);
+
+        // HOLD mode
+        b.setMode(0, ButtonModeLogic.MODE_HOLD);
+        b.onPhysicalDown(0);
+        assertTrue(b.isOutputActive(0));
+        b.onPhysicalUp(0);
+        assertFalse(b.isOutputActive(0));
+
+        // TOGGLE mode
+        b.setMode(1, ButtonModeLogic.MODE_TOGGLE);
+        b.onPhysicalDown(1);
+        b.onPhysicalUp(1);
+        assertTrue(b.isOutputActive(1));
+        b.onPhysicalDown(1);
+        b.onPhysicalUp(1);
+        assertFalse(b.isOutputActive(1));
+
+        // TURBO mode at 10 Hz -> 50 ms half-period
+        b.setTurboHz(10);
+        assertEquals(10, b.getTurboHz());
+        assertEquals(12, ButtonModeLogic.normalizeTurboHz(13));
+        b.setMode(2, ButtonModeLogic.MODE_TURBO);
+        b.onPhysicalDown(2);
+        assertTrue(b.hasActiveTurbo());
+        assertTrue(b.isOutputActive(2));
+        clock.advanceMs(50);
+        assertTrue(b.tick());
+        assertFalse(b.isOutputActive(2));
+        clock.advanceMs(50);
+        assertTrue(b.tick());
+        assertTrue(b.isOutputActive(2));
+
+        // clearAll stops turbo and clears toggles cleanly
+        b.onPhysicalDown(1);
+        b.clearAll();
+        assertFalse(b.hasActiveTurbo());
+        assertFalse(b.isOutputActive(1));
+        assertFalse(b.isOutputActive(2));
+    }
+
+    @Test
+    public void floatingStickAnchorsClampsAndResetsHome() {
+        FloatingStickLogic fs = new FloatingStickLogic();
+        assertFalse(fs.isFloatingEnabled());
+        fs.configure(100f, 300f, 60f, 20f, 400f, 100f, 500f);
+        assertTrue(fs.isWithinActivationRegion(200f, 350f));
+        assertFalse(fs.isWithinActivationRegion(500f, 350f));
+
+        fs.setFloatingEnabled(true);
+        // Near left boundary -> clamped inward by radius * 0.5
+        fs.onDown(22f, 350f);
+        assertTrue(fs.isActive());
+        assertEquals(50f, fs.getAnchorX(), 0.01f);
+        assertEquals(350f, fs.getAnchorY(), 0.01f);
+        fs.onMove(110f, 350f);
+        assertEquals(1.0f, fs.getNormX(), 0.01f);
+        assertEquals(0.0f, fs.getNormY(), 0.01f);
+
+        fs.reset();
+        assertFalse(fs.isActive());
+        assertEquals(100f, fs.getAnchorX(), 0.01f);
+        assertEquals(300f, fs.getAnchorY(), 0.01f);
+        assertEquals(0f, fs.getNormX(), 0.001f);
+    }
+
+    @Test
+    public void volumeKeyLogicOffByDefaultConsumesRepeatsAndMergesCleanly() {
+        VolumeKeyLogic v = new VolumeKeyLogic();
+        assertFalse(v.isEnabled());
+        assertFalse(v.onKeyDown(VolumeKeyLogic.KEYCODE_VOLUME_UP, 0));
+        assertEquals(0, v.getButtonMask());
+
+        v.setEnabled(true);
+        assertTrue(v.onKeyDown(VolumeKeyLogic.KEYCODE_VOLUME_UP, 0));
+        assertTrue(v.onKeyDown(VolumeKeyLogic.KEYCODE_VOLUME_UP, 3)); // repeat consumed
+        assertEquals(VolumeKeyLogic.BTN_R1_MASK, v.getButtonMask());
+        assertTrue(v.onKeyDown(VolumeKeyLogic.KEYCODE_VOLUME_DOWN, 0));
+        assertEquals(VolumeKeyLogic.BTN_L1_MASK | VolumeKeyLogic.BTN_R1_MASK, v.getButtonMask());
+        assertTrue(v.onKeyUp(VolumeKeyLogic.KEYCODE_VOLUME_UP));
+        assertEquals(VolumeKeyLogic.BTN_L1_MASK, v.getButtonMask());
+        // Disabling clears held keys immediately
+        v.setEnabled(false);
+        assertEquals(0, v.getButtonMask());
+    }
+
+    @Test
+    public void backGuardLogicRequiresDoubleBackWithinWindow() {
+        FakeClock clock = new FakeClock();
+        BackGuardLogic bg = new BackGuardLogic(2_000_000_000L);
+        assertFalse(bg.onBackPressed(clock.nanoTime()));
+        assertTrue(bg.isArmed());
+        clock.advanceMs(2500);
+        // Outside 2s window -> must re-arm rather than exit
+        assertFalse(bg.onBackPressed(clock.nanoTime()));
+        clock.advanceMs(1200);
+        // Inside 2s window -> confirm exit
+        assertTrue(bg.onBackPressed(clock.nanoTime()));
+        assertFalse(bg.isArmed());
+    }
+
+    @Test
+    public void motionSteerDeadzoneAndTouchOverrideWork() {
+        MotionSteerLogic m = new MotionSteerLogic();
+        m.setDeadzone(0.20f);
+        assertEquals(0.20f, m.getDeadzone(), 0.0001f);
+        assertFalse(m.update(0f, 0.9f, MotionSteerLogic.ROTATION_90)); // below 20% deadzone
+        assertEquals(0f, m.getSteer(), 0.0001f);
+
+        assertTrue(m.update(0f, 5.5f, MotionSteerLogic.ROTATION_90));
+        assertTrue(m.getSteer() > 0f);
+        // Touch steering overrides tilt while left stick is active
+        assertEquals(-0.75f, m.resolveSteerWithTouchOverride(true, -0.75f), 0.0001f);
+        assertEquals(m.getSteer(), m.resolveSteerWithTouchOverride(false, -0.75f), 0.0001f);
+    }
+
+    @Test
+    public void protocolV11SupportsFourPlayerSlotsAndRejectsFifth() {
+        assertEquals(4, ProtocolV11.MAX_PLAYERS);
+        String validK = Base64.getUrlEncoder().withoutPadding().encodeToString(new byte[32]);
+        for (int slot = 0; slot <= 4; slot++) {
+            ProtocolV11.ConnectionConfig qr = ProtocolV11.ConnectionConfig.parseQrUri(
+                    "dualpad://192.168.1.5:3460?v=2&id=0123456789abcdef&k=" + validK + "&slot=" + slot);
+            assertEquals(slot, qr.prefSlot);
+            ProtocolV11.ConnectionConfig man = ProtocolV11.ConnectionConfig.forManual(
+                    "192.168.1.5", "3460", slot, "123456");
+            assertEquals(slot, man.prefSlot);
+            ProtocolV11.ConnectionConfig rec = ProtocolV11.ConnectionConfig.forReconnect(
+                    "192.168.1.5", "3460", slot);
+            assertEquals(slot, rec.prefSlot);
+            byte[] req = ProtocolV11.encodePairReq(
+                    ProtocolV11.PAIR_MODE_QR, slot, ProtocolV11.STYLE_PS,
+                    1L, new byte[16], new byte[16], "P" + slot, new byte[32]);
+            assertEquals(slot, req[5] & 0xFF);
+        }
+        assertThrows(IllegalArgumentException.class, () ->
+                ProtocolV11.ConnectionConfig.parseQrUri(
+                        "dualpad://192.168.1.5:3460?v=2&id=0123456789abcdef&k=" + validK + "&slot=5"));
+        assertThrows(IllegalArgumentException.class, () ->
+                ProtocolV11.ConnectionConfig.forManual("192.168.1.5", "3460", 5, "123456"));
+    }
 }

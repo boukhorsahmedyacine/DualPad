@@ -80,6 +80,28 @@ public final class MotionSteerLogic {
         return false;
     }
 
+    public void setDeadzone(float dz) {
+        this.deadzone = Math.max(0.0f, Math.min(0.45f, dz));
+    }
+
+    public float getDeadzone() {
+        return this.deadzone;
+    }
+
+    public float getSensitivity() {
+        return this.sensitivity;
+    }
+
+    /**
+     * Return touch steering when the user is actively dragging the stick/wheel, otherwise tilt steer.
+     */
+    public float resolveSteerWithTouchOverride(boolean touchActive, float touchX) {
+        if (touchActive) {
+            return Math.max(-1f, Math.min(1f, touchX));
+        }
+        return smoothedSteer;
+    }
+
     public float getSteer() {
         return smoothedSteer;
     }

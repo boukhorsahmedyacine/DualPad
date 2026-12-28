@@ -8,12 +8,17 @@ import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Display;
+import android.view.KeyEvent;
 import android.view.Surface;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 
 import java.security.SecureRandom;
 
@@ -25,6 +30,15 @@ public class GamepadActivity extends Activity implements SensorEventListener {
     private Sensor accelSensor;
     private SharedPreferences prefs;
     private boolean accelRegistered = false;
+    private final BackGuardLogic backGuard = new BackGuardLogic();
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private final Runnable clearBackGuardTask = () -> {
+        backGuard.reset();
+        if (padView != null) {
+            padView.setBackGuardMessage(null);
+        }
+    };
+    private OnBackInvokedCallback backInvokedCallback = null;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -90,6 +104,12 @@ public class GamepadActivity extends Activity implements SensorEventListener {
         setContentView(padView);
         hideSystemBars();
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            backInvokedCallback = this::handleBackWithGuard;
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, backInvokedCallback);
+        }
+
         sensorManager = (SensorManager) getSystemService(SENSOR_SERVICE);
         if (sensorManager != null) {
             accelSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
@@ -145,6 +165,52 @@ public class GamepadActivity extends Activity implements SensorEventListener {
             }
         });
         udpClient.start();
+    }
+
+    private void handleBackWithGuard() {
+        if (backGuard.onBackPressed(System.nanoTime())) {
+            uiHandler.removeCallbacks(clearBackGuardTask);
+            if (padView != null) {
+                padView.setBackGuardMessage(null);
+                padView.resetAllInputsAndNotify();
+            }
+            finish();
+        } else {
+            uiHandler.removeCallbacks(clearBackGuardTask);
+            if (padView != null) {
+                padView.setBackGuardMessage("Press Back again to exit gamepad");
+            }
+            uiHandler.postDelayed(clearBackGuardTask, 2000L);
+        }
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        handleBackWithGuard();
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (padView != null && padView.isVolumeKeyModeEnabled()
+                && (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)) {
+            int repeat = (event != null) ? event.getRepeatCount() : 0;
+            if (padView.onHardwareVolumeKeyDown(keyCode, repeat)) {
+                return true;
+            }
+        }
+        return super.onKeyDown(keyCode, event);
+    }
+
+    @Override
+    public boolean onKeyUp(int keyCode, KeyEvent event) {
+        if (padView != null && padView.isVolumeKeyModeEnabled()
+                && (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)) {
+            if (padView.onHardwareVolumeKeyUp(keyCode)) {
+                return true;
+            }
+        }
+        return super.onKeyUp(keyCode, event);
     }
 
     private byte[] loadOrCreateDeviceId() {
@@ -233,8 +299,11 @@ public class GamepadActivity extends Activity implements SensorEventListener {
     @Override
     protected void onPause() {
         super.onPause();
+        uiHandler.removeCallbacks(clearBackGuardTask);
+        backGuard.reset();
         updateAccelerometerRegistration(false);
         if (padView != null) {
+            padView.setBackGuardMessage(null);
             padView.resetAllInputsAndNotify();
         }
         if (udpClient != null) {
@@ -255,8 +324,16 @@ public class GamepadActivity extends Activity implements SensorEventListener {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        uiHandler.removeCallbacks(clearBackGuardTask);
+        backGuard.reset();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backInvokedCallback != null) {
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backInvokedCallback);
+            backInvokedCallback = null;
+        }
         updateAccelerometerRegistration(false);
         if (padView != null) {
+            padView.setBackGuardMessage(null);
+            padView.resetAllInputsAndNotify();
             padView.stopGameRumble();
         }
         if (udpClient != null) {
