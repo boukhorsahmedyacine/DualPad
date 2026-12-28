@@ -165,10 +165,7 @@ async fn mock_vigem_driver_failure_and_recovery_lifecycle() {
             1,
             PlayerSettingsPatch {
                 output_mode: Some("xbox".into()),
-                style: None,
-                deadzone: None,
-                rumble_enabled: None,
-                key_map: None,
+                ..Default::default()
             },
         )
         .is_err());
@@ -482,10 +479,8 @@ async fn comprehensive_v1_1_regression_suite() {
             1,
             PlayerSettingsPatch {
                 output_mode: Some("keyboard".into()),
-                style: None,
-                deadzone: None,
-                rumble_enabled: None,
                 key_map: Some(KeyMap::player1_default()),
+                ..Default::default()
             },
         )
         .await
@@ -497,10 +492,8 @@ async fn comprehensive_v1_1_regression_suite() {
             2,
             PlayerSettingsPatch {
                 output_mode: Some("keyboard".into()),
-                style: None,
-                deadzone: None,
-                rumble_enabled: None,
                 key_map: Some(km2),
+                ..Default::default()
             },
         )
         .await

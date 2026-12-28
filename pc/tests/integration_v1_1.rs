@@ -474,10 +474,8 @@ async fn shared_keyboard_mode_and_mode_switch_cleanup() {
             1,
             PlayerSettingsPatch {
                 output_mode: Some("keyboard".into()),
-                style: None,
-                deadzone: None,
-                rumble_enabled: None,
                 key_map: Some(KeyMap::player1_default()),
+                ..Default::default()
             },
         )
         .await
@@ -489,10 +487,8 @@ async fn shared_keyboard_mode_and_mode_switch_cleanup() {
             2,
             PlayerSettingsPatch {
                 output_mode: Some("keyboard".into()),
-                style: None,
-                deadzone: None,
-                rumble_enabled: None,
                 key_map: Some(km2),
+                ..Default::default()
             },
         )
         .await
@@ -535,10 +531,7 @@ async fn shared_keyboard_mode_and_mode_switch_cleanup() {
             1,
             PlayerSettingsPatch {
                 output_mode: Some("xbox".into()),
-                style: None,
-                deadzone: None,
-                rumble_enabled: None,
-                key_map: None,
+                ..Default::default()
             },
         )
         .await
@@ -886,7 +879,12 @@ impl dualpad_pc::vigem::SlotBackend for DelayedSlotBackend {
         Ok(())
     }
 
-    fn plug_in(&self, _slot: usize, _ctx: &mut Self::Ctx) -> Result<(), String> {
+    fn plug_in(
+        &self,
+        _slot: usize,
+        _ctx: &mut Self::Ctx,
+        _kind: dualpad_pc::vigem::VirtualControllerKind,
+    ) -> Result<(), String> {
         Ok(())
     }
 
@@ -898,6 +896,7 @@ impl dualpad_pc::vigem::SlotBackend for DelayedSlotBackend {
         &self,
         slot: usize,
         _ctx: &mut Self::Ctx,
+        _kind: dualpad_pc::vigem::VirtualControllerKind,
         report: GamepadReport,
     ) -> Result<(), String> {
         let (lock, cvar) = &*self.gate;
@@ -1726,11 +1725,8 @@ async fn sustained_rumble_stops_on_disconnect_swap_dashboard_disable_mode_switch
         .update_player(
             1,
             PlayerSettingsPatch {
-                output_mode: None,
-                style: None,
-                deadzone: None,
                 rumble_enabled: Some(false),
-                key_map: None,
+                ..Default::default()
             },
         )
         .await
@@ -1754,10 +1750,7 @@ async fn sustained_rumble_stops_on_disconnect_swap_dashboard_disable_mode_switch
             2,
             PlayerSettingsPatch {
                 output_mode: Some("keyboard".into()),
-                style: None,
-                deadzone: None,
-                rumble_enabled: None,
-                key_map: None,
+                ..Default::default()
             },
         )
         .await
@@ -1779,11 +1772,8 @@ async fn sustained_rumble_stops_on_disconnect_swap_dashboard_disable_mode_switch
         .update_player(
             1,
             PlayerSettingsPatch {
-                output_mode: None,
-                style: None,
-                deadzone: None,
                 rumble_enabled: Some(true),
-                key_map: None,
+                ..Default::default()
             },
         )
         .await
