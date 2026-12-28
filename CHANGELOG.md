@@ -2,6 +2,30 @@
 
 All notable changes to DualPad are documented in this file.
 
+## [1.2.0-beta.1] — 2026-12-28 ("Multi-Controller & Advanced Gameplay Update")
+
+### Added
+- **Four-player architecture (`MAX_PLAYERS = 4`):** Independent sessions, output workers, packet stats, deadzones, trigger thresholds, rumble intensity, arbitrary pairwise swaps & move-to-empty-port (`POST /api/swap {from, to}`), and graceful 5th-player rejection (`All 4 player ports are occupied`).
+- **DualShock 4 virtual controller support (`ds4`):** Native ViGEmBus DS4 report conversion (10-byte `Ds4Report` ABI assertions, Y-axis inversion, 8-way HAT D-pad, analog triggers, PS/Share/Options, rumble) alongside Xbox 360, Keyboard, and Disabled per port with live switching.
+- **Game Profiles & PES Compatibility Mode:** 9 built-in profiles including one-click `pes-compat` (`[xbox, ds4, xbox, ds4]`), plus up to 32 custom profiles with save/delete/export and 64 KiB validated JSON import.
+- **25-control 4-player keyboard emulation:** Right-stick axes with hysteresis, independent D-pad bindings, Guide, `Delete` binding, cross-player conflict detection, P3/P4 default presets, and 4-player ref-counted shared key ownership.
+- **Windows desktop experience:** Hidden-console release build (`--console` / `DUALPAD_CONSOLE=1` opt-in), native Win32 system tray (`Shell_NotifyIconW`, `TaskbarCreated` recovery), single-instance guard (`/api/info` `"app": "DualPad"`), opt-in `HKCU\Run` startup, live XInput/HID device scanner, and explicit-consent ViGEmBus v1.22.0 setup assistant (retired project notice, SHA-256 + Authenticode verification, no bundled driver).
+- **Sanitized diagnostics ring buffer & log file** (`pc/src/diagnostics.rs`) redacting pairing codes, `k=` QR keys, and 32/64-hex secrets across all non-alphanumeric delimiters.
+- **Android v1.2 gameplay modules (pure Java 11):** `AnalogTriggerLogic` (0..255 L2/R2 gauges + Analog/Digital toggle), `ButtonModeLogic` (`HOLD`/`TOGGLE`/`TURBO` 5/8/10/12/15 Hz with legacy `_t` migration), `FloatingStickLogic`, `VolumeKeyLogic` (optional L1/R1 OR-merged with touch), `BackGuardLogic` (API < 33 + API 33+ `OnBackInvokedCallback`), API 29+ `setSystemGestureExclusionRects` (≤ 200 dp/edge), and gyro touch override.
+- **6-tab responsive dashboard (`pc/web/settings.html`):** Zero `.innerHTML`, strict CSP, 2×2 color-coded 4P grid (P1 Blue / P2 Green / P3 Orange / P4 Purple), plus Game Profiles, Windows Devices, 25-key mapper, Desktop/ViGEmBus assistant, and Diagnostics viewer.
+- **New docs & templates:** `protocol-v1.2.md`, `controller-modes.md`, `pes-compatibility.md`, `profiles.md`, `windows-desktop.md`, `android-controls.md`, `migration-v1.2.md`, `RELEASE-NOTES-v1.2.0-beta.1.md`, updated `INSTALL-BETA.md`, and `.github/ISSUE_TEMPLATE/{bug_report,hardware_compatibility}.yml`.
+- **Expanded cloud automation:** `pc/tests/integration_v1_2.rs`, 7 new Android JUnit tests (21 total), 4-player `JavaToRustE2ETest` + impairment matrix, 4-player `soak_test.py` (JSON + Markdown), Playwright 6-tab / 4-viewport responsive test with sanitized screenshots, 10-step emulator E2E script, and `package-dist.sh --full-beta` producing all 9 release artifacts.
+
+### Fixed
+- **Credential redaction in CI emulator logs (Codex §4.1):** Removed direct pairing-code echo from `scripts/android-emulator-e2e.sh`, added file/directory redaction before upload, and added final leak `grep` assertions.
+- **Non-blocking device scanner & watchdog:** Moved Windows device scans off `state_payload()` and async request handlers via `cached_windows_devices()` + `trigger_async_device_scan()`, and refactored `tick_watchdog()` into a single index loop so expiring slot 0 never skips slots 1–3.
+- **Diagnostics hex redaction:** Tightened `sanitize_message()` to split on any non-alphanumeric delimiter so `hex=<secret>`, `token:<secret>`, and JSON-quoted secrets are always redacted.
+- **Windows GNU lints & launcher:** Added `Win32_System_LibraryLoader`, resolved Windows Clippy lints in `desktop.rs`/`vigem.rs`, and fixed `start.bat` `:run_wait` pipe attachment under `NO_WINDOW=1`.
+
+### Changed
+- Bumped version to `1.2.0-beta.1` (`pc/Cargo.toml`, `AndroidManifest.xml` `versionCode="3"`, `MainActivity.java`, packaging scripts, and CI/release workflows) while keeping `PROTOCOL_VERSION = 0x11`, `QR_URI_VERSION = 2`, and `package="com.dualpad.controller"`.
+- Settings persistence bumped to `SETTINGS_SCHEMA_VERSION = 3` with automatic backup (`.v2.bak`) and migration from v1.0/v1.1 2-player configs.
+
 ## [1.1.0-beta.1] — 2026-12-28 (Public Beta & Cloud-First Validation)
 
 ### Added

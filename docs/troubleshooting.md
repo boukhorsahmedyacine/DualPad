@@ -49,3 +49,12 @@ DualPad automatically flips accelerometer steering between standard (`ROTATION_9
 
 ### Game rumble stops after 4 seconds
 A 4-second safety timeout stops vibration if a game crashes or a zero-motor event is lost. Subsequent rumble events immediately restart vibration.
+
+## v1.2.0-beta.1 Troubleshooting
+
+- **5th phone cannot connect (`All 4 player ports are occupied`):** Disconnect or Forget an active device on the PC dashboard (Pair & APK tab) to free a port.
+- **Console window hidden on Windows:** Release builds use `windows_subsystem = "windows"`. Run `dualpad-pc.exe --console` (or set `DUALPAD_CONSOLE=1`) to inspect live logs.
+- **Duplicate launch does nothing visible:** Single-instance detection sees the running DualPad hub on `/api/info` and opens its existing dashboard instead of starting a second server.
+- **PES / game merges controllers:** Try **Game Profiles → Activate PES Mode** (`P1/P3 Xbox`, `P2/P4 DS4`). Note that some games still depend on XInput slot limits or Steam Input settings.
+- **Volume buttons change phone volume instead of L1/R1:** Tap the `VOL` HUD pill inside the Android gamepad screen (disabled by default).
+- **Back button didn't exit gamepad:** Press Back twice within 2 seconds (intentional accidental-exit protection).

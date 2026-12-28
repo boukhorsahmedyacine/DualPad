@@ -146,3 +146,12 @@ Status for all rows below: **Blocked / Pending physical Windows PC + ViGEmBus + 
 | **H** | Fighting games | 8-way D-Pad diagonals, rolling motions, rapid button combos, multi-finger simultaneous presses, clean release | Pending |
 | **I** | Network reliability | Wi-Fi toggle/drop, latency spike, packet loss, phone screen lock, app backgrounding, PC server restart, manual PC disconnect, authorized reconnect | Pending |
 | **J** | 30-min stability run | Simultaneous 2P session monitoring CPU, RAM, handle/thread count, report rate, driver errors, battery behavior | Pending |
+
+## v1.2.0-beta.1 Automated Test Suite
+
+- **Rust (`pc/`):** `cargo test --locked --all-targets` runs 71 tests (46 unit + 17 `integration_v1_1` + 5 `integration_v1_2` + 3 `stress_and_regression`), including 4P mixed Xbox/DS4/KB/Disabled, DS4 ABI & golden report, all 6 pairwise swaps + move, 4P shared keyboard refcounting, profiles/CSRF/devices/driver-consent/diagnostics redaction, and 100-cycle 4P stress.
+- **Android pure-Java:** 21 JUnit 4 tests (`DualPadUnitTests`) covering v1.1 + `AnalogTriggerLogic`, `ButtonModeLogic`, `FloatingStickLogic`, `VolumeKeyLogic`, `BackGuardLogic`, `MotionSteerLogic`, and 4-player `ProtocolV11` slot validation.
+- **Real Java-to-Rust E2E:** 4 JUnit tests (`JavaToRustE2ETest`) including 4 simultaneous clients, 5th rejection (`SLOT_OCCUPIED`), all 6 pairwise swaps, profile switches, and 0/1/5/10/20% loss + dup/jitter/outage matrix.
+- **Dashboard & Playwright:** 3 Node tests + headless Chromium E2E across all 6 tabs and 4 responsive viewports (`960x700`, `1280x720`, `1366x768`, `1920x1080`) with sanitized PNG screenshots.
+- **4-Player Soak Test:** `scripts/soak_test.py --players 4` (60 s smoke in CI + 30 min on `[run-soak]` commits) emitting JSON + Markdown reports.
+- **Android Emulator E2E:** 10-step API 34 KVM script verifying 4-port spinner, manual pairing, touch/triggers/volume keys, single-Back guard, HOME pause, launcher resume, 12 s manual disconnect persistence, sanitized screenshots, zero crash/ANR, and zero secret leaks.

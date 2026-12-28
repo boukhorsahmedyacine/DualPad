@@ -116,3 +116,13 @@ Outputs:
 
 `windows/dualpad-pc.exe` automatically discovers `../android/DualPad.apk` without requiring `DUALPAD_APK_PATH` and never auto-selects an `*unsigned*.apk`.
 
+
+## v1.2.0-beta.1 Full Beta Packaging
+
+```bash
+# Build Windows release exe (cross-compile from Linux)
+(cd pc && cargo build --target x86_64-pc-windows-gnu --release --locked)
+
+# Assemble all 9 beta artifacts (testing ZIP, source ZIP, windows ZIP, dev & unsigned APKs, git bundle, v1.1->v1.2 patch, test report ZIP, SHA256SUMS.txt)
+bash scripts/package-dist.sh --version 1.2.0-beta.1 --full-beta --report-dir /tmp/dualpad-reports
+```

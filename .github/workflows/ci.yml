@@ -25,7 +25,7 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Unit, integration & stress/regression tests
         working-directory: pc
-        run: cargo test --locked
+        run: cargo test --locked --all-targets
       - name: Build debug binary for dashboard & soak smoke tests
         working-directory: pc
         run: cargo build --locked
@@ -34,7 +34,7 @@ jobs:
           node-version: "22"
       - name: Dashboard & package-discovery tests
         run: node --test pc/tests/dashboard.test.mjs
-      - name: Install Playwright (headless Chromium) & run dashboard E2E
+      - name: Install Playwright (headless Chromium) & run 4P dashboard E2E
         run: |
           sudo apt-get update && sudo apt-get install -y python3-venv
           python3 -m venv /tmp/pw-venv
@@ -42,18 +42,29 @@ jobs:
           /tmp/pw-venv/bin/playwright install --with-deps chromium
           /tmp/pw-venv/bin/python scripts/playwright_dashboard_test.py \
             --bin pc/target/debug/dualpad-pc \
-            --expected-version 1.1.0-beta.1
-      - name: 60-second two-player soak & resource smoke test
+            --expected-version 1.2.0-beta.1 \
+            --screenshots-dir playwright-screenshots
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: playwright-dashboard-screenshots
+          path: playwright-screenshots/
+          if-no-files-found: ignore
+      - name: 60-second four-player soak & resource smoke test
         run: |
           python3 scripts/soak_test.py \
             --bin pc/target/debug/dualpad-pc \
+            --players 4 \
             --duration-secs 60 \
-            --report soak-smoke-60s.json
+            --report soak-smoke-60s.json \
+            --markdown-report soak-smoke-60s.md
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: soak-smoke-60s
-          path: soak-smoke-60s.json
+          path: |
+            soak-smoke-60s.json
+            soak-smoke-60s.md
           if-no-files-found: ignore
 
   rust-windows:
@@ -66,9 +77,9 @@ jobs:
       - name: Clippy (Windows)
         working-directory: pc
         run: cargo clippy --locked --all-targets -- -D warnings
-      - name: Tests (Windows, incl. Win32 keyboard scan-code tests)
+      - name: Tests (Windows, incl. Win32 keyboard scan-code & DS4 ABI tests)
         working-directory: pc
-        run: cargo test --locked
+        run: cargo test --locked --all-targets
       - name: Release build (Windows)
         working-directory: pc
         run: cargo build --release --locked
@@ -87,7 +98,7 @@ jobs:
       - name: Verify start.bat launches dualpad-pc.exe without Rust on PATH
         shell: pwsh
         run: |
-          $smokeRoot = Join-Path $env:RUNNER_TEMP "DualPad v1.1.0-beta.1 smoke"
+          $smokeRoot = Join-Path $env:RUNNER_TEMP "DualPad v1.2.0-beta.1 smoke"
           $smokeWin = Join-Path $smokeRoot "windows"
           $smokeAndroid = Join-Path $smokeRoot "android"
           $cfgDir = Join-Path $env:RUNNER_TEMP "dualpad-cfg-smoke"
@@ -127,8 +138,8 @@ jobs:
               }
               try {
                 $resp = Invoke-RestMethod -Uri "http://127.0.0.1:13459/api/info" -TimeoutSec 2
-                if ($resp.version -eq "1.1.0-beta.1" -and $resp.apkShare.apkAvailable -eq $true) {
-                  Write-Host "Launcher smoke test OK: version=$($resp.version) apkAvailable=$($resp.apkShare.apkAvailable) vigem=$($resp.vigemAvailable)"
+                if ($resp.version -eq "1.2.0-beta.1" -and $resp.maxPlayers -eq 4 -and $resp.apkShare.apkAvailable -eq $true) {
+                  Write-Host "Launcher smoke test OK: version=$($resp.version) maxPlayers=$($resp.maxPlayers) apkAvailable=$($resp.apkShare.apkAvailable) vigem=$($resp.vigemAvailable)"
                   $ok = $true
                   break
                 }
@@ -137,7 +148,7 @@ jobs:
             if (-not $ok) {
               if (Test-Path $stdoutLog) { Write-Host "--- STDOUT ---"; Get-Content $stdoutLog }
               if (Test-Path $stderrLog) { Write-Host "--- STDERR ---"; Get-Content $stderrLog }
-              throw "start.bat did not serve http://127.0.0.1:13459/api/info with version 1.1.0-beta.1 and apkAvailable=true"
+              throw "start.bat did not serve http://127.0.0.1:13459/api/info with version 1.2.0-beta.1, maxPlayers=4 and apkAvailable=true"
             }
           } finally {
             $env:PATH = $origPath
@@ -176,29 +187,34 @@ jobs:
           javac --release 11 -encoding UTF-8 \
             -cp "/usr/share/java/junit4.jar:/usr/share/java/hamcrest-core.jar" \
             -d build/test \
-            src/com/dualpad/controller/ProtocolV11.java \
+            src/com/dualpad/controller/AnalogTriggerLogic.java \
+            src/com/dualpad/controller/BackGuardLogic.java \
+            src/com/dualpad/controller/ButtonModeLogic.java \
             src/com/dualpad/controller/DpadLogic.java \
-            src/com/dualpad/controller/MultiTouchState.java \
+            src/com/dualpad/controller/FloatingStickLogic.java \
             src/com/dualpad/controller/MotionSteerLogic.java \
+            src/com/dualpad/controller/MultiTouchState.java \
+            src/com/dualpad/controller/ProtocolV11.java \
             src/com/dualpad/controller/RumbleLogic.java \
             src/com/dualpad/controller/TxScheduler.java \
             src/com/dualpad/controller/UdpGamepadClient.java \
+            src/com/dualpad/controller/VolumeKeyLogic.java \
             test/com/dualpad/controller/DualPadUnitTests.java
           java -cp "build/test:/usr/share/java/junit4.jar:/usr/share/java/hamcrest-core.jar" \
             org.junit.runner.JUnitCore com.dualpad.controller.DualPadUnitTests
       - name: Build & verify unsigned APK (production signing input)
-        run: bash scripts/build-apk.sh --unsigned --out dist/unsigned/DualPad-v1.1.0-beta.1-unsigned.apk
+        run: bash scripts/build-apk.sh --unsigned --out dist/unsigned/DualPad-v1.2.0-beta.1-unsigned.apk
       - name: Build & verify dev-signed testing APK
-        run: bash scripts/build-apk.sh --dev-sign --out dist/DualPad-v1.1.0-beta.1/android/DualPad.apk
+        run: bash scripts/build-apk.sh --dev-sign --out dist/DualPad-v1.2.0-beta.1/android/DualPad.apk
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dualpad-android-unsigned
-          path: dist/unsigned/DualPad-v1.1.0-beta.1-unsigned.apk
+          path: dist/unsigned/DualPad-v1.2.0-beta.1-unsigned.apk
           if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dualpad-android-dev-signed
-          path: dist/DualPad-v1.1.0-beta.1/android/DualPad.apk
+          path: dist/DualPad-v1.2.0-beta.1/android/DualPad.apk
           if-no-files-found: error
 
   java-rust-e2e:
@@ -215,19 +231,24 @@ jobs:
       - name: Build dualpad-pc debug binary
         working-directory: pc
         run: cargo build --locked
-      - name: Compile & run real Java-to-Rust Protocol v1.1 E2E tests
+      - name: Compile & run real 4-player Java-to-Rust Protocol v1.1 E2E tests
         run: |
           mkdir -p android/build/test
           javac --release 11 -encoding UTF-8 \
             -cp "/usr/share/java/junit4.jar:/usr/share/java/hamcrest-core.jar" \
             -d android/build/test \
-            android/src/com/dualpad/controller/ProtocolV11.java \
+            android/src/com/dualpad/controller/AnalogTriggerLogic.java \
+            android/src/com/dualpad/controller/BackGuardLogic.java \
+            android/src/com/dualpad/controller/ButtonModeLogic.java \
             android/src/com/dualpad/controller/DpadLogic.java \
-            android/src/com/dualpad/controller/MultiTouchState.java \
+            android/src/com/dualpad/controller/FloatingStickLogic.java \
             android/src/com/dualpad/controller/MotionSteerLogic.java \
+            android/src/com/dualpad/controller/MultiTouchState.java \
+            android/src/com/dualpad/controller/ProtocolV11.java \
             android/src/com/dualpad/controller/RumbleLogic.java \
             android/src/com/dualpad/controller/TxScheduler.java \
             android/src/com/dualpad/controller/UdpGamepadClient.java \
+            android/src/com/dualpad/controller/VolumeKeyLogic.java \
             android/test/com/dualpad/controller/JavaToRustE2ETest.java
           DUALPAD_PC_BIN="$PWD/pc/target/debug/dualpad-pc" \
             java -cp "android/build/test:/usr/share/java/junit4.jar:/usr/share/java/hamcrest-core.jar" \
@@ -238,6 +259,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
       - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.0
         with:
           distribution: temurin
@@ -258,39 +281,72 @@ jobs:
         with:
           name: dualpad-android-unsigned
           path: staged-unsigned
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: soak-smoke-60s
+          path: staged-reports/soak
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: playwright-dashboard-screenshots
+          path: staged-reports/playwright-screenshots
       - name: Assert Windows artifact is flat (adjacent exe & launcher)
         run: |
           ls -la staged-win
           test -f staged-win/dualpad-pc.exe
           test -f staged-win/start.bat
           test ! -d staged-win/pc
-      - name: Assemble & verify DualPad-v1.1.0-beta.1 testing bundle & ZIP
+      - name: Assemble & verify DualPad-v1.2.0-beta.1 testing bundle, ZIP & full beta artifacts
         run: |
           bash scripts/package-dist.sh \
-            --version 1.1.0-beta.1 \
+            --version 1.2.0-beta.1 \
             --win-exe staged-win/dualpad-pc.exe \
             --dev-apk staged-apk/DualPad.apk \
-            --unsigned-apk staged-unsigned/DualPad-v1.1.0-beta.1-unsigned.apk
-          test -f dist/DualPad-v1.1.0-beta.1/windows/dualpad-pc.exe
-          test -f dist/DualPad-v1.1.0-beta.1/windows/start.bat
-          test -f dist/DualPad-v1.1.0-beta.1/android/DualPad.apk
-          test -d dist/DualPad-v1.1.0-beta.1/docs
-          test -f dist/DualPad-v1.1.0-beta.1/SHA256SUMS.txt
-          test -f dist/DualPad-v1.1.0-beta.1.zip
-          test -f dist/DualPad-v1.1.0-beta.1.zip.sha256
-          test -f dist/unsigned/DualPad-v1.1.0-beta.1-unsigned.apk
-          find dist/DualPad-v1.1.0-beta.1 -maxdepth 3 | sort
+            --unsigned-apk staged-unsigned/DualPad-v1.2.0-beta.1-unsigned.apk \
+            --full-beta \
+            --report-dir staged-reports
+          test -f dist/DualPad-v1.2.0-beta.1/windows/dualpad-pc.exe
+          test -f dist/DualPad-v1.2.0-beta.1/windows/start.bat
+          test -f dist/DualPad-v1.2.0-beta.1/android/DualPad.apk
+          test -d dist/DualPad-v1.2.0-beta.1/docs
+          test -f dist/DualPad-v1.2.0-beta.1/SHA256SUMS.txt
+          test -f dist/DualPad-v1.2.0-beta.1.zip
+          test -f dist/DualPad-v1.2.0-beta.1.zip.sha256
+          test -f dist/unsigned/DualPad-v1.2.0-beta.1-unsigned.apk
+          test -f dist/DualPad-v1.2.0-beta.1-testing.zip
+          test -f dist/DualPad-v1.2.0-beta.1-source.zip
+          test -f dist/DualPad-v1.2.0-beta.1-windows-x64.zip
+          test -f dist/DualPad-v1.2.0-beta.1-dev-signed.apk
+          test -f dist/DualPad-v1.2.0-beta.1-unsigned.apk
+          test -f dist/DualPad-v1.2.0-beta.1-repository.bundle
+          test -f dist/DualPad-v1.1-to-v1.2.patch
+          test -f dist/DualPad-v1.2.0-beta.1-test-report.zip
+          test -f dist/SHA256SUMS.txt
+          (cd dist && sha256sum -c SHA256SUMS.txt)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: DualPad-v1.1.0-beta.1-testing-bundle
-          path: dist/DualPad-v1.1.0-beta.1/
+          name: DualPad-v1.2.0-beta.1-testing-bundle
+          path: dist/DualPad-v1.2.0-beta.1/
           if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: DualPad-v1.1.0-beta.1-testing-zip
+          name: DualPad-v1.2.0-beta.1-testing-zip
           path: |
-            dist/DualPad-v1.1.0-beta.1.zip
-            dist/DualPad-v1.1.0-beta.1.zip.sha256
+            dist/DualPad-v1.2.0-beta.1.zip
+            dist/DualPad-v1.2.0-beta.1.zip.sha256
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: DualPad-v1.2.0-beta.1-full-beta-artifacts
+          path: |
+            dist/DualPad-v1.2.0-beta.1-testing.zip
+            dist/DualPad-v1.2.0-beta.1-source.zip
+            dist/DualPad-v1.2.0-beta.1-windows-x64.zip
+            dist/DualPad-v1.2.0-beta.1-dev-signed.apk
+            dist/DualPad-v1.2.0-beta.1-unsigned.apk
+            dist/DualPad-v1.2.0-beta.1-repository.bundle
+            dist/DualPad-v1.1-to-v1.2.patch
+            dist/DualPad-v1.2.0-beta.1-test-report.zip
+            dist/SHA256SUMS.txt
           if-no-files-found: error
 
   windows-clean-extract-verify:
@@ -299,13 +355,13 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: DualPad-v1.1.0-beta.1-testing-zip
+          name: DualPad-v1.2.0-beta.1-testing-zip
           path: dl-zip
       - name: Verify ZIP checksum, extract to path with spaces, test clean install & APK share
         shell: pwsh
         run: |
-          $zipPath = "dl-zip/DualPad-v1.1.0-beta.1.zip"
-          $shaFile = "dl-zip/DualPad-v1.1.0-beta.1.zip.sha256"
+          $zipPath = "dl-zip/DualPad-v1.2.0-beta.1.zip"
+          $shaFile = "dl-zip/DualPad-v1.2.0-beta.1.zip.sha256"
           $expectedZipSha = ((Get-Content $shaFile -Raw).Trim() -split '\s+')[0].ToLower()
           $actualZipSha = (Get-FileHash -Algorithm SHA256 $zipPath).Hash.ToLower()
           if ($actualZipSha -ne $expectedZipSha) {
@@ -315,14 +371,13 @@ jobs:
           $extractRoot = Join-Path $env:RUNNER_TEMP "DualPad Beta Extract"
           Remove-Item -Recurse -Force $extractRoot -ErrorAction SilentlyContinue
           Expand-Archive -Path $zipPath -DestinationPath $extractRoot -Force
-          $pkgDir = Join-Path $extractRoot "DualPad-v1.1.0-beta.1"
+          $pkgDir = Join-Path $extractRoot "DualPad-v1.2.0-beta.1"
           $winDir = Join-Path $pkgDir "windows"
           $apkFile = Join-Path $pkgDir "android/DualPad.apk"
           if (-not (Test-Path "$winDir/dualpad-pc.exe") -or -not (Test-Path "$winDir/start.bat") -or -not (Test-Path $apkFile)) {
             throw "Extracted bundle missing expected files"
           }
 
-          # Verify every SHA256SUMS.txt entry
           $sums = Get-Content (Join-Path $pkgDir "SHA256SUMS.txt")
           foreach ($line in $sums) {
             if (-not $line.Trim()) { continue }
@@ -337,7 +392,6 @@ jobs:
           }
           $expectedApkSha = (Get-FileHash -Algorithm SHA256 $apkFile).Hash.ToLower()
 
-          # Strip Rust from PATH and launch start.bat with no DUALPAD_APK_PATH
           $origPath = $env:PATH
           $env:PATH = (($origPath -split ';') | Where-Object {
             $_ -and ($_ -notmatch '\.cargo') -and (-not (Test-Path (Join-Path $_ 'cargo.exe')))
@@ -360,13 +414,13 @@ jobs:
               Start-Sleep -Milliseconds 250
               try {
                 $info = Invoke-RestMethod -Uri "http://127.0.0.1:23459/api/info" -TimeoutSec 2
-                if ($info.version -eq "1.1.0-beta.1" -and $info.apkShare.apkAvailable -eq $true) {
+                if ($info.version -eq "1.2.0-beta.1" -and $info.maxPlayers -eq 4 -and $info.apkShare.apkAvailable -eq $true) {
                   $ok = $true
                   break
                 }
               } catch {}
             }
-            if (-not $ok) { throw "Clean extracted start.bat did not serve v1.1.0-beta.1 with apkAvailable=true" }
+            if (-not $ok) { throw "Clean extracted start.bat did not serve v1.2.0-beta.1 with maxPlayers=4 and apkAvailable=true" }
 
             $html = (Invoke-WebRequest -Uri "http://127.0.0.1:23459/" -UseBasicParsing -TimeoutSec 3).Content
             if ($html -notmatch 'name="dualpad-token" content="([0-9a-f]{64})"') {
@@ -383,7 +437,7 @@ jobs:
             if ($dlSha -ne $expectedApkSha) {
               throw "Served APK SHA-256 mismatch: expected=$expectedApkSha actual=$dlSha"
             }
-            Write-Host "Clean extracted ZIP install & APK share verified: version=1.1.0-beta.1 apkSha=$dlSha"
+            Write-Host "Clean extracted ZIP install & APK share verified: version=1.2.0-beta.1 maxPlayers=4 apkSha=$dlSha"
           } finally {
             $env:PATH = $origPath
             Get-CimInstance Win32_Process -Filter "Name='dualpad-pc.exe'" -ErrorAction SilentlyContinue |

@@ -51,3 +51,11 @@ Every DualPad v1.1 UDP packet carries a 128-bit truncated `HMAC-SHA256` tag veri
 - Disable **APK Share** once phones have installed `DualPad.apk`.
 - On Windows Firewall prompts, allow `dualpad-pc.exe` on **Private networks only** (UDP `3460`, plus TCP `3461` only if using Wi-Fi APK install).
 - UDP payloads are integrity-authenticated (not encrypted), which is appropriate for low-latency gamepad axes/buttons on a trusted LAN. Do not expose port `3460` to the public internet.
+
+## v1.2.0-beta.1 Security & Privacy Additions
+
+- **Credential redaction in logs & diagnostics:** `pc/src/diagnostics.rs` (`sanitize_message`) redacts `k=...` QR keys, 6-digit pairing codes, and 32/64-char hex secrets across all non-alphanumeric delimiters before recording or exporting `dualpad.log` / `/api/diagnostics/export`.
+- **CI emulator log sanitization:** `scripts/android-emulator-e2e.sh` never echoes pairing codes, redacts `$CODE` and `$TOKEN` across all text logs and UI dumps, and fails the run if `grep` finds either secret.
+- **Safe ViGEmBus Setup Assistant:** Never bundles or auto-installs kernel drivers; requires explicit user consent, verifies TLS download, checks pinned SHA-256 (`89220a7865076b342892f98865f3499fb7c4cfd673159e89d352c360fd014c6a`) and Authenticode publisher (`Nefarius Software Solutions e.U.`).
+- **Profile import bounds:** Custom profile JSON imports are capped at 64 KiB, validated strictly against ID regex, lengths, deadzone/threshold/intensity ranges, and valid key bindings; built-in profiles are immutable.
+- **Dashboard hardening:** Zero `.innerHTML`, strict CSP, CSRF `X-DualPad-Token` on all mutating routes (including `/api/swap`, `/api/players/disconnect-all`, `/api/profiles/*`, `/api/driver/*`, `/api/desktop/settings`, `/api/diagnostics/clear`, `/api/app/shutdown`).

@@ -81,7 +81,7 @@ try {
       if (-not (Test-Path -LiteralPath $keystore)) {
         throw "Configured DUALPAD_KEYSTORE does not exist: $keystore (refusing to overwrite/recreate)"
       }
-      $finalName = 'DualPad-v1.1.0-beta.1.apk'
+      $finalName = 'DualPad-v1.2.0-beta.1.apk'
       Write-Host '[6/6] Signing with configured production keystore & verifying...'
       & $apksigner sign --ks $keystore --ks-pass 'env:DUALPAD_KEYSTORE_PASS' --ks-key-alias $ksAlias --out $finalName 'aligned.apk'
       if ($LASTEXITCODE -ne 0) { throw 'apksigner sign failed' }
@@ -92,7 +92,7 @@ try {
       $devKs = Join-Path $work 'dev-only.jks'
       $devPass = [System.Guid]::NewGuid().ToString('N')
       $env:DUALPAD_DEV_KS_PASS = $devPass
-      $finalName = 'DualPad-v1.1.0-beta.1-dev-signed.apk'
+      $finalName = 'DualPad-v1.2.0-beta.1-dev-signed.apk'
       Write-Host '[6/6] Generating ephemeral DEV-ONLY key and signing (NOT for production)...'
       & $keytool -genkeypair -keystore $devKs -alias dev -keyalg RSA -keysize 2048 -validity 30 `
         -storepass:env DUALPAD_DEV_KS_PASS -keypass:env DUALPAD_DEV_KS_PASS `
@@ -105,7 +105,7 @@ try {
       if ($LASTEXITCODE -ne 0) { throw 'apksigner dev verify failed' }
       $signStatus = 'DEV-SIGNED ONLY (ephemeral key; NOT production)'
     } else {
-      $finalName = 'DualPad-v1.1.0-beta.1-unsigned.apk'
+      $finalName = 'DualPad-v1.2.0-beta.1-unsigned.apk'
       Copy-Item -Force 'aligned.apk' $finalName
       Write-Host '[6/6] No signing credentials provided; produced aligned UNSIGNED APK.'
       $signStatus = 'UNSIGNED (set DUALPAD_KEYSTORE + DUALPAD_KEYSTORE_PASS to sign)'

@@ -1,76 +1,50 @@
 name: Hardware Compatibility Report
-description: Share real Windows, ViGEmBus, Android device, and Wi-Fi gameplay results for DualPad v1.1.0-beta.1.
-title: "[Compat]: "
-labels: ["compatibility", "beta-feedback"]
+description: Share real Windows, Android, ViGEmBus, DS4, or PES/game compatibility results for DualPad v1.2.0-beta.1
+title: "[Hardware]: "
+labels: ["hardware-validation"]
 body:
-  - type: markdown
-    attributes:
-      value: |
-        Automated cloud validation cannot replace real Windows + ViGEmBus + Android hardware testing. Your report helps confirm compatibility before v1.1.0 GA!
   - type: input
-    id: dualpad_version
+    id: version
     attributes:
       label: DualPad Version
-      value: "v1.1.0-beta.1"
+      placeholder: v1.2.0-beta.1
     validations:
       required: true
-  - type: input
-    id: windows_os
+  - type: textarea
+    id: setup
     attributes:
-      label: Windows OS & Build
-      placeholder: "e.g. Windows 11 24H2 (x64)"
+      label: Hardware & Software Setup
+      placeholder: |
+        PC: Windows 11 23H2, ViGEmBus 1.22.0
+        Phones: Phone 1 (Android 14), Phone 2 (Android 13), ...
+        Game / Tool: e.g. PES 2021 / eFootball / FIFA / joy.cpl
     validations:
       required: true
-  - type: input
-    id: vigembus_version
+  - type: dropdown
+    id: mode
     attributes:
-      label: ViGEmBus Driver Version
-      placeholder: "e.g. 1.22.0 (or Not installed)"
-    validations:
-      required: true
-  - type: input
-    id: android_devices
-    attributes:
-      label: Android Device(s) & OS Version(s)
-      placeholder: "e.g. P1: Samsung S23 (Android 14), P2: Redmi Note 12 (Android 13)"
-    validations:
-      required: true
-  - type: input
-    id: wifi
-    attributes:
-      label: Wi-Fi Band / Router Setup
-      placeholder: "e.g. 5 GHz Wi-Fi 6, PC on Ethernet"
-    validations:
-      required: true
-  - type: checkboxes
-    id: modes
-    attributes:
-      label: Output Modes Tested
+      label: Profile / Controller Mode Tested
       options:
-        - label: Xbox 360 Mode (ViGEmBus)
-        - label: Keyboard Mode (WASD / Arrows+Numpad / Custom)
-        - label: Mixed (P1 Xbox + P2 Keyboard)
+        - Default (4x Xbox 360)
+        - DualShock 4 (4x DS4)
+        - PES Compatibility Mode (P1/P3 Xbox, P2/P4 DS4)
+        - Keyboard 4P
+        - Mixed / Custom
   - type: checkboxes
     id: checks
     attributes:
-      label: Features Verified Working
+      label: Checklist (tick what worked on real hardware)
       options:
-        - label: QR pairing (single & dual phone)
-        - label: 6-digit manual pairing + dashboard approval
-        - label: Two simultaneous controllers
-        - label: Swap P1 <-> P2 (stays swapped during gameplay)
-        - label: Dashboard manual Disconnect stays disconnected
-        - label: Temporary Wi-Fi drop reconnects automatically
-        - label: Sustained game rumble (no 4 s cutoff / clean stop)
-        - label: 8-way D-Pad diagonals & rolling
-        - label: Multi-touch button combos
-        - label: Gyro steering + reverse landscape flip + CAL
-        - label: Extended keyboard keys (Arrows vs Numpad, Delete, NumpadEnter) with Num Lock ON & OFF
-        - label: Zero ghost controllers left in joy.cpl after exit
+        - label: Windows system tray & hidden console work cleanly (incl. Explorer restart)
+        - label: Live Windows Devices scanner matches XInput indices accurately
+        - label: 4 phones paired and operated simultaneously over real Wi-Fi
+        - label: Xbox 360 & DualShock 4 live switching worked without stuck inputs
+        - label: Game recognized distinct controllers (e.g. PES Compatibility Mode)
+        - label: Sustained rumble & zero-motor cancellation worked on Android
+        - label: Analog triggers, turbo, floating stick, volume keys, & back guard worked
+        - label: Camera QR scanning worked smoothly
   - type: textarea
-    id: games
+    id: notes
     attributes:
-      label: Games Tested & Notes
-      placeholder: "e.g. Blur (2P split-screen), FIFA / PES, Street Fighter / Tekken — report latency feel, jitter, or any glitches."
-    validations:
-      required: true
+      label: Issues, Latency Observations, or Notes
+      description: Please do NOT include pairing codes, tokens, or device keys.

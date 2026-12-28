@@ -1,4 +1,4 @@
-name: Two-Player Soak Test (30 min)
+name: Four-Player Soak Test (30 min)
 
 on:
   workflow_dispatch:
@@ -25,20 +25,25 @@ jobs:
       - name: Build dualpad-pc release binary
         working-directory: pc
         run: cargo build --release --locked
-      - name: Run two-player simulated soak test & resource monitor
+      - name: Run four-player simulated soak test & resource monitor
         run: |
           DUR="${{ inputs.duration_secs || '1800' }}"
           python3 scripts/soak_test.py \
             --bin pc/target/release/dualpad-pc \
+            --players 4 \
             --duration-secs "$DUR" \
             --sample-interval-secs 10 \
-            --report soak-30min-report.json
+            --report soak-30min-report.json \
+            --markdown-report soak-30min-report.md
       - name: Write summary to job summary
         if: always()
         run: |
+          if [[ -f soak-30min-report.md ]]; then
+            cat soak-30min-report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
           if [[ -f soak-30min-report.json ]]; then
             {
-              echo "## DualPad Two-Player Soak Test Report"
+              echo ""
               echo '```json'
               cat soak-30min-report.json
               echo '```'
@@ -48,5 +53,7 @@ jobs:
         if: always()
         with:
           name: soak-30min-report
-          path: soak-30min-report.json
+          path: |
+            soak-30min-report.json
+            soak-30min-report.md
           if-no-files-found: error
