@@ -88,7 +88,7 @@ PY
 }
 
 echo "[3/9] Launching MainActivity and verifying UI tree..."
-adb shell am start -W -n com.dualpad.controller/.MainActivity
+adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000 -n com.dualpad.controller/.MainActivity
 sleep 2
 dump_ui "main_initial"
 
@@ -199,7 +199,7 @@ fi
 echo "Lifecycle pause verified (connectionState=paused)."
 
 echo "[8/9] Testing lifecycle resume (bring app back to foreground)..."
-adb shell monkey -p com.dualpad.controller -c android.intent.category.LAUNCHER 1 >/dev/null
+adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000 -n com.dualpad.controller/.MainActivity
 RESUMED=0
 for _ in $(seq 1 30); do
   INFO="$(curl -fsS http://127.0.0.1:3459/api/info)"
