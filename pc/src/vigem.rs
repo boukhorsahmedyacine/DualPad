@@ -236,6 +236,22 @@ pub enum ControllerReadyState {
 pub type RumbleCallback = Arc<dyn Fn(usize, u8, u8) + Send + Sync>;
 pub type SlotStateCallback = Arc<dyn Fn(usize, ControllerReadyState) + Send + Sync>;
 
+/// Supported Sony wired DualShock 4 product IDs used by ViGEmBus.
+/// Note: ViGEmBus supports two standard Sony wired DS4 PIDs (`0x05C4` Rev 1 and `0x09CC` Rev 2);
+/// DualPad alternates between them across even/odd logical ports (P1/P3 -> 0x05C4, P2/P4 -> 0x09CC).
+/// This does NOT represent four unique Sony product IDs.
+pub const SONY_VID: u16 = 0x054C;
+pub const DS4_PID_REV1: u16 = 0x05C4;
+pub const DS4_PID_REV2: u16 = 0x09CC;
+
+pub fn ds4_product_id_for_slot(slot: usize) -> u16 {
+    if slot.is_multiple_of(2) {
+        DS4_PID_REV1
+    } else {
+        DS4_PID_REV2
+    }
+}
+
 pub trait GamepadOutput: Send + Sync {
     fn is_available(&self) -> bool;
     fn driver_state(&self) -> DriverState;
@@ -262,6 +278,18 @@ pub trait GamepadOutput: Send + Sync {
     }
     fn queue_overflow_drops(&self, _slot: usize) -> u64 {
         0
+    }
+    fn queue_depth(&self, _slot: usize) -> usize {
+        0
+    }
+    fn current_generation(&self, _slot: usize) -> u64 {
+        0
+    }
+    fn wait_slot_settled(&self, slot: usize, _timeout: Duration) -> Result<(), String> {
+        match self.slot_state(slot) {
+            ControllerReadyState::Error(e) => Err(e),
+            _ => Ok(()),
+        }
     }
     fn unplug(&self, slot: usize) -> Result<(), String>;
     fn submit_report(&self, slot: usize, report: GamepadReport) -> Result<(), String>;
@@ -731,6 +759,36 @@ impl<B: SlotBackend> GamepadOutput for QueuedVigemManager<B> {
         self.overflow_drops(slot)
     }
 
+    fn queue_depth(&self, slot: usize) -> usize {
+        self.slots
+            .get(slot)
+            .map(|s| {
+                let g = s.queue.0.lock().unwrap();
+                g.control_cmds.len()
+                    + g.digital_reports.len()
+                    + usize::from(g.latest_analog.is_some())
+            })
+            .unwrap_or(0)
+    }
+
+    fn current_generation(&self, slot: usize) -> u64 {
+        self.generation(slot)
+    }
+
+    fn wait_slot_settled(&self, slot: usize, timeout: Duration) -> Result<(), String> {
+        let idle = self.wait_idle(slot, timeout);
+        if !idle {
+            return Err(format!(
+                "Timed out waiting for P{} controller worker",
+                slot + 1
+            ));
+        }
+        match self.slot_state(slot) {
+            ControllerReadyState::Error(e) => Err(e),
+            _ => Ok(()),
+        }
+    }
+
     fn plug_in(&self, slot: usize) -> Result<(), String> {
         self.plug_in_kind(slot, VirtualControllerKind::Xbox360)
     }
@@ -1035,6 +1093,7 @@ struct MockInner {
     plug_count: [u32; MAX_PLAYERS],
     unplug_count: [u32; MAX_PLAYERS],
     fail_plug: Option<String>,
+    fail_plug_slots: [Option<String>; MAX_PLAYERS],
     fail_report: Option<String>,
     plug_delay: Duration,
 }
@@ -1060,6 +1119,7 @@ impl MockVigemManager {
                 plug_count: [0; MAX_PLAYERS],
                 unplug_count: [0; MAX_PLAYERS],
                 fail_plug: None,
+                fail_plug_slots: std::array::from_fn(|_| None),
                 fail_report: None,
                 plug_delay: Duration::ZERO,
             }),
@@ -1070,6 +1130,12 @@ impl MockVigemManager {
 
     pub fn set_fail_plug(&self, err: Option<String>) {
         self.inner.lock().unwrap().fail_plug = err;
+    }
+
+    pub fn set_fail_plug_slot(&self, slot: usize, err: Option<String>) {
+        if slot < MAX_PLAYERS {
+            self.inner.lock().unwrap().fail_plug_slots[slot] = err;
+        }
     }
 
     pub fn set_fail_report(&self, err: Option<String>) {
@@ -1153,6 +1219,16 @@ impl GamepadOutput for MockVigemManager {
             .flatten()
     }
 
+    fn current_generation(&self, slot: usize) -> u64 {
+        self.inner
+            .lock()
+            .unwrap()
+            .generations
+            .get(slot)
+            .copied()
+            .unwrap_or(0)
+    }
+
     fn plug_in(&self, slot: usize) -> Result<(), String> {
         self.plug_in_kind(slot, VirtualControllerKind::Xbox360)
     }
@@ -1166,9 +1242,15 @@ impl GamepadOutput for MockVigemManager {
             std::thread::sleep(delay);
         }
         let mut g = self.inner.lock().unwrap();
-        if let Some(err) = g.fail_plug.clone() {
+        if let Some(err) = g
+            .fail_plug
+            .clone()
+            .or_else(|| g.fail_plug_slots[slot].clone())
+        {
             g.slot_states[slot] = ControllerReadyState::Error(err.clone());
-            g.driver_state = DriverState::Error(err.clone());
+            if g.fail_plug.is_some() {
+                g.driver_state = DriverState::Error(err.clone());
+            }
             let cb = self.state_cb.lock().unwrap().clone();
             drop(g);
             if let Some(cb) = cb {
@@ -1335,12 +1417,446 @@ impl GamepadOutput for MockVigemManager {
     }
 }
 
+#[cfg(any(test, feature = "test-harness"))]
+pub const MAX_OBSERVED_RECENT: usize = 64;
+
+#[cfg(any(test, feature = "test-harness"))]
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObservedOutputReport {
+    pub kind: String,
+    pub generation: u64,
+    pub report: GamepadReport,
+    pub ds4: Option<Ds4Report>,
+    pub ds4_product_id: Option<u16>,
+    pub is_neutral: bool,
+}
+
+#[cfg(any(test, feature = "test-harness"))]
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObservableSlotTelemetry {
+    pub slot: usize,
+    pub active_plugged: bool,
+    pub active_kind: Option<String>,
+    pub ds4_product_id: Option<u16>,
+    pub xinput_user_index: Option<u32>,
+    pub active_generation: u64,
+    pub reports_submitted_total: u64,
+    pub xbox_reports_submitted: u64,
+    pub ds4_reports_submitted: u64,
+    pub digital_transitions_observed: u64,
+    pub neutralizations_observed: u64,
+    pub plug_count: u64,
+    pub unplug_count: u64,
+    pub replace_count: u64,
+    pub queue_depth: usize,
+    pub queue_depth_max: usize,
+    pub queue_overflow_drops: u64,
+    pub rumble_inject_count: u64,
+    pub last_rumble: [u8; 2],
+    pub last_report: Option<GamepadReport>,
+    pub last_ds4_report: Option<Ds4Report>,
+    pub recent_reports: Vec<ObservedOutputReport>,
+}
+
+#[cfg(any(test, feature = "test-harness"))]
+#[derive(Default)]
+struct ObservableSlotState {
+    plugged: bool,
+    kind: Option<VirtualControllerKind>,
+    xinput_idx: Option<u32>,
+    reports_submitted_total: u64,
+    xbox_reports_submitted: u64,
+    ds4_reports_submitted: u64,
+    digital_transitions_observed: u64,
+    neutralizations_observed: u64,
+    plug_count: u64,
+    unplug_count: u64,
+    replace_count: u64,
+    queue_depth_max: usize,
+    rumble_inject_count: u64,
+    last_rumble: [u8; 2],
+    last_report: Option<GamepadReport>,
+    last_ds4_report: Option<Ds4Report>,
+    recent: VecDeque<ObservedOutputReport>,
+    fail_plug: Option<String>,
+    fail_report: Option<String>,
+    plug_delay: Duration,
+    report_delay: Duration,
+}
+
+#[cfg(any(test, feature = "test-harness"))]
+pub struct ObservableSlotBackend {
+    slots: [Mutex<ObservableSlotState>; MAX_PLAYERS],
+    xinput_alloc: Mutex<[Option<u32>; MAX_PLAYERS]>,
+    gen_ref: [Mutex<u64>; MAX_PLAYERS],
+}
+
+#[cfg(any(test, feature = "test-harness"))]
+impl ObservableSlotBackend {
+    pub fn new(default_delay: Duration) -> Self {
+        Self {
+            slots: std::array::from_fn(|_| {
+                Mutex::new(ObservableSlotState {
+                    plug_delay: default_delay,
+                    ..Default::default()
+                })
+            }),
+            xinput_alloc: Mutex::new([None; MAX_PLAYERS]),
+            gen_ref: std::array::from_fn(|_| Mutex::new(0)),
+        }
+    }
+
+    fn record_generation(&self, slot: usize, generation: u64) {
+        if slot < MAX_PLAYERS {
+            let mut g = self.gen_ref[slot].lock().unwrap();
+            if generation > *g {
+                *g = generation;
+            }
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-harness"))]
+impl SlotBackend for ObservableSlotBackend {
+    type Ctx = ();
+
+    fn create_slot_ctx(&self, _slot: usize) -> Result<Self::Ctx, String> {
+        Ok(())
+    }
+
+    fn plug_in(
+        &self,
+        slot: usize,
+        _ctx: &mut Self::Ctx,
+        kind: VirtualControllerKind,
+    ) -> Result<(), String> {
+        let (delay, fail) = {
+            let g = self.slots[slot].lock().unwrap();
+            (g.plug_delay, g.fail_plug.clone())
+        };
+        if !delay.is_zero() {
+            std::thread::sleep(delay);
+        }
+        if let Some(err) = fail {
+            return Err(err);
+        }
+        let xi = if kind == VirtualControllerKind::Xbox360 {
+            let mut alloc = self.xinput_alloc.lock().unwrap();
+            let chosen = (0..MAX_PLAYERS as u32).find(|idx| !alloc.contains(&Some(*idx)));
+            alloc[slot] = chosen;
+            chosen
+        } else {
+            let mut alloc = self.xinput_alloc.lock().unwrap();
+            alloc[slot] = None;
+            None
+        };
+        let mut g = self.slots[slot].lock().unwrap();
+        if g.plugged && g.kind != Some(kind) {
+            g.replace_count = g.replace_count.saturating_add(1);
+        }
+        g.plugged = true;
+        g.kind = Some(kind);
+        g.xinput_idx = xi;
+        g.plug_count = g.plug_count.saturating_add(1);
+        Ok(())
+    }
+
+    fn unplug(&self, slot: usize, _ctx: &mut Self::Ctx) -> Result<(), String> {
+        {
+            let mut alloc = self.xinput_alloc.lock().unwrap();
+            alloc[slot] = None;
+        }
+        let mut g = self.slots[slot].lock().unwrap();
+        if g.plugged {
+            g.unplug_count = g.unplug_count.saturating_add(1);
+        }
+        g.plugged = false;
+        g.kind = None;
+        g.xinput_idx = None;
+        Ok(())
+    }
+
+    fn submit_report(
+        &self,
+        slot: usize,
+        _ctx: &mut Self::Ctx,
+        kind: VirtualControllerKind,
+        report: GamepadReport,
+    ) -> Result<(), String> {
+        let (delay, fail) = {
+            let g = self.slots[slot].lock().unwrap();
+            (g.report_delay, g.fail_report.clone())
+        };
+        if !delay.is_zero() {
+            std::thread::sleep(delay);
+        }
+        if let Some(err) = fail {
+            return Err(err);
+        }
+        let active_gen = *self.gen_ref[slot].lock().unwrap();
+        let is_neutral = report == GamepadReport::default();
+        let (ds4, ds4_pid) = if kind == VirtualControllerKind::DualShock4 {
+            (
+                Some(gamepad_report_to_ds4(report)),
+                Some(ds4_product_id_for_slot(slot)),
+            )
+        } else {
+            (None, None)
+        };
+        let mut g = self.slots[slot].lock().unwrap();
+        g.reports_submitted_total = g.reports_submitted_total.saturating_add(1);
+        match kind {
+            VirtualControllerKind::Xbox360 => {
+                g.xbox_reports_submitted = g.xbox_reports_submitted.saturating_add(1);
+            }
+            VirtualControllerKind::DualShock4 => {
+                g.ds4_reports_submitted = g.ds4_reports_submitted.saturating_add(1);
+            }
+        }
+        if is_digital_transition(g.last_report, report) {
+            g.digital_transitions_observed = g.digital_transitions_observed.saturating_add(1);
+        }
+        if is_neutral {
+            g.neutralizations_observed = g.neutralizations_observed.saturating_add(1);
+        }
+        g.last_report = Some(report);
+        g.last_ds4_report = ds4;
+        if g.recent.len() >= MAX_OBSERVED_RECENT {
+            g.recent.pop_front();
+        }
+        g.recent.push_back(ObservedOutputReport {
+            kind: kind.as_mode_str().to_string(),
+            generation: active_gen,
+            report,
+            ds4,
+            ds4_product_id: ds4_pid,
+            is_neutral,
+        });
+        Ok(())
+    }
+
+    fn query_xinput_user_index(
+        &self,
+        slot: usize,
+        _ctx: &mut Self::Ctx,
+        kind: VirtualControllerKind,
+    ) -> Option<u32> {
+        if kind == VirtualControllerKind::Xbox360 {
+            self.xinput_alloc.lock().unwrap()[slot]
+        } else {
+            None
+        }
+    }
+}
+
+/// Test-harness-only mixed Xbox 360 / DualShock 4 virtual output backed by 4 real independent
+/// `QueuedVigemManager` worker threads and bounded observable telemetry ring buffers.
+/// Never compiled into or selected by the production `dualpad-pc` binary.
+#[cfg(any(test, feature = "test-harness"))]
+pub struct ObservableMockVigem {
+    backend: Arc<ObservableSlotBackend>,
+    manager: QueuedVigemManager<ObservableSlotBackend>,
+}
+
+#[cfg(any(test, feature = "test-harness"))]
+impl ObservableMockVigem {
+    pub fn new(default_delay: Duration) -> Self {
+        let backend = Arc::new(ObservableSlotBackend::new(default_delay));
+        let manager = QueuedVigemManager::new(backend.clone());
+        Self { backend, manager }
+    }
+
+    pub fn inject_rumble(&self, slot: usize, large: u8, small: u8) {
+        if slot >= MAX_PLAYERS {
+            return;
+        }
+        {
+            let mut g = self.backend.slots[slot].lock().unwrap();
+            g.rumble_inject_count = g.rumble_inject_count.saturating_add(1);
+            g.last_rumble = [large, small];
+        }
+        if let Some(cb) = self.manager.rumble_cb_arc().lock().unwrap().clone() {
+            cb(slot, large, small);
+        }
+    }
+
+    pub fn set_slot_fault(
+        &self,
+        slot: usize,
+        fail_plug: Option<String>,
+        fail_report: Option<String>,
+        delay_ms: Option<u64>,
+    ) {
+        if slot >= MAX_PLAYERS {
+            return;
+        }
+        let mut g = self.backend.slots[slot].lock().unwrap();
+        if let Some(fp) = fail_plug {
+            g.fail_plug = if fp.is_empty() { None } else { Some(fp) };
+        }
+        if let Some(fr) = fail_report {
+            g.fail_report = if fr.is_empty() { None } else { Some(fr) };
+        }
+        if let Some(ms) = delay_ms {
+            let d = Duration::from_millis(ms.min(500));
+            g.plug_delay = d;
+            g.report_delay = d;
+        }
+    }
+
+    pub fn reset_recent(&self) {
+        for slot in &self.backend.slots {
+            slot.lock().unwrap().recent.clear();
+        }
+    }
+
+    pub fn wait_idle(&self, slot: usize, timeout: Duration) -> bool {
+        self.manager.wait_idle(slot, timeout)
+    }
+
+    pub fn snapshot_telemetry(&self) -> [ObservableSlotTelemetry; MAX_PLAYERS] {
+        std::array::from_fn(|slot| {
+            let q_depth = self.manager.queue_depth(slot);
+            let q_drops = self.manager.overflow_drops(slot);
+            let active_gen = self.manager.generation(slot);
+            let mut g = self.backend.slots[slot].lock().unwrap();
+            if q_depth > g.queue_depth_max {
+                g.queue_depth_max = q_depth;
+            }
+            let ds4_product_id = if g.kind == Some(VirtualControllerKind::DualShock4) {
+                Some(ds4_product_id_for_slot(slot))
+            } else {
+                None
+            };
+            ObservableSlotTelemetry {
+                slot: slot + 1,
+                active_plugged: g.plugged,
+                active_kind: g.kind.map(|k| k.as_mode_str().to_string()),
+                ds4_product_id,
+                xinput_user_index: g.xinput_idx,
+                active_generation: active_gen,
+                reports_submitted_total: g.reports_submitted_total,
+                xbox_reports_submitted: g.xbox_reports_submitted,
+                ds4_reports_submitted: g.ds4_reports_submitted,
+                digital_transitions_observed: g.digital_transitions_observed,
+                neutralizations_observed: g.neutralizations_observed,
+                plug_count: g.plug_count,
+                unplug_count: g.unplug_count,
+                replace_count: g.replace_count,
+                queue_depth: q_depth,
+                queue_depth_max: g.queue_depth_max,
+                queue_overflow_drops: q_drops,
+                rumble_inject_count: g.rumble_inject_count,
+                last_rumble: g.last_rumble,
+                last_report: g.last_report,
+                last_ds4_report: g.last_ds4_report,
+                recent_reports: g.recent.iter().cloned().collect(),
+            }
+        })
+    }
+}
+
+#[cfg(any(test, feature = "test-harness"))]
+impl GamepadOutput for ObservableMockVigem {
+    fn is_available(&self) -> bool {
+        self.manager.is_available()
+    }
+    fn driver_state(&self) -> DriverState {
+        self.manager.driver_state()
+    }
+    fn slot_state(&self, slot: usize) -> ControllerReadyState {
+        self.manager.slot_state(slot)
+    }
+    fn is_plugged(&self, slot: usize) -> bool {
+        self.manager.is_plugged(slot)
+    }
+    fn slot_kind(&self, slot: usize) -> Option<VirtualControllerKind> {
+        self.manager.slot_kind(slot)
+    }
+    fn xinput_user_index(&self, slot: usize) -> Option<u32> {
+        self.manager.xinput_user_index(slot)
+    }
+    fn queue_overflow_drops(&self, slot: usize) -> u64 {
+        self.manager.queue_overflow_drops(slot)
+    }
+    fn queue_depth(&self, slot: usize) -> usize {
+        self.manager.queue_depth(slot)
+    }
+    fn current_generation(&self, slot: usize) -> u64 {
+        self.manager.current_generation(slot)
+    }
+    fn wait_slot_settled(&self, slot: usize, timeout: Duration) -> Result<(), String> {
+        self.manager.wait_slot_settled(slot, timeout)
+    }
+    fn plug_in(&self, slot: usize) -> Result<(), String> {
+        self.manager.plug_in(slot)
+    }
+    fn plug_in_kind(&self, slot: usize, kind: VirtualControllerKind) -> Result<(), String> {
+        self.manager.plug_in_kind(slot, kind)
+    }
+    fn replace_controller(
+        &self,
+        slot: usize,
+        generation: u64,
+        kind: VirtualControllerKind,
+    ) -> Result<(), String> {
+        self.backend.record_generation(slot, generation);
+        self.manager.replace_controller(slot, generation, kind)
+    }
+    fn unplug(&self, slot: usize) -> Result<(), String> {
+        self.manager.unplug(slot)
+    }
+    fn submit_report(&self, slot: usize, report: GamepadReport) -> Result<(), String> {
+        self.manager.submit_report(slot, report)
+    }
+    fn begin_generation(&self, slot: usize, generation: u64) -> Result<(), String> {
+        self.backend.record_generation(slot, generation);
+        self.manager.begin_generation(slot, generation)
+    }
+    fn neutralize(&self, slot: usize, generation: u64) -> Result<(), String> {
+        self.backend.record_generation(slot, generation);
+        self.manager.neutralize(slot, generation)
+    }
+    fn unplug_generation(&self, slot: usize, generation: u64) -> Result<(), String> {
+        self.backend.record_generation(slot, generation);
+        self.manager.unplug_generation(slot, generation)
+    }
+    fn submit_report_for_generation(
+        &self,
+        slot: usize,
+        generation: u64,
+        report: GamepadReport,
+    ) -> Result<(), String> {
+        self.backend.record_generation(slot, generation);
+        let res = self
+            .manager
+            .submit_report_for_generation(slot, generation, report);
+        let d = self.manager.queue_depth(slot);
+        let mut g = self.backend.slots[slot].lock().unwrap();
+        if d > g.queue_depth_max {
+            g.queue_depth_max = d;
+        }
+        res
+    }
+    fn set_rumble_callback(&self, cb: RumbleCallback) {
+        self.manager.set_rumble_callback(cb);
+    }
+    fn set_slot_state_callback(&self, cb: SlotStateCallback) {
+        self.manager.set_slot_state_callback(cb);
+    }
+    fn shutdown(&self) {
+        self.manager.shutdown();
+    }
+}
+
 #[cfg(windows)]
 mod win_vigem {
     use super::{
-        gamepad_report_to_ds4, ControllerReadyState, DriverState, Ds4Report, GamepadOutput,
-        GamepadReport, QueuedVigemManager, RumbleCallback, SlotBackend, SlotStateCallback,
-        VirtualControllerKind,
+        ds4_product_id_for_slot, gamepad_report_to_ds4, ControllerReadyState, DriverState,
+        Ds4Report, GamepadOutput, GamepadReport, QueuedVigemManager, RumbleCallback, SlotBackend,
+        SlotStateCallback, VirtualControllerKind, SONY_VID,
     };
     use crate::MAX_PLAYERS;
     use std::ffi::c_void;
@@ -1446,9 +1962,6 @@ mod win_vigem {
 
     const XBOX_VID: u16 = 0x045E;
     const XBOX_PID: u16 = 0x028E;
-    const SONY_VID: u16 = 0x054C;
-    const DS4_PID_REV1: u16 = 0x05C4;
-    const DS4_PID_REV2: u16 = 0x09CC;
 
     #[repr(C)]
     struct VigemCheckVersion {
@@ -1816,11 +2329,7 @@ mod win_vigem {
                 VirtualControllerKind::DualShock4 => (
                     TARGET_DUALSHOCK4_WIRED,
                     SONY_VID,
-                    if slot.is_multiple_of(2) {
-                        DS4_PID_REV1
-                    } else {
-                        DS4_PID_REV2
-                    },
+                    ds4_product_id_for_slot(slot),
                 ),
             };
             let plugin = VigemPluginTarget {

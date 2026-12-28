@@ -337,13 +337,55 @@ async fn api_disconnect_player(
 }
 
 async fn api_profiles_list(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
-    let (active, profiles) = state.list_profiles();
-    Json(serde_json::json!({ "activeProfile": active, "profiles": profiles }))
+    let (active, default_profile, profiles) = state.list_profiles();
+    Json(serde_json::json!({
+        "activeProfile": active,
+        "defaultProfile": default_profile,
+        "profiles": profiles,
+    }))
 }
 
 #[derive(Deserialize)]
 struct ProfileIdReq {
     id: String,
+}
+
+#[derive(Deserialize, Default)]
+struct ProfileOptionalIdReq {
+    id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProfileCreateReq {
+    name: String,
+    #[serde(default)]
+    description: String,
+    players: Option<[crate::config::PlayerSettings; crate::MAX_PLAYERS]>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProfileUpdateReq {
+    id: String,
+    name: Option<String>,
+    description: Option<String>,
+    players: Option<[crate::config::PlayerSettings; crate::MAX_PLAYERS]>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProfileRenameReq {
+    id: String,
+    name: String,
+    description: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProfileDuplicateReq {
+    id: String,
+    name: Option<String>,
 }
 
 async fn api_profiles_apply(
@@ -352,6 +394,10 @@ async fn api_profiles_apply(
 ) -> Response {
     match state.apply_profile(&body.id).await {
         Ok(p) => Json(serde_json::json!({ "ok": true, "profile": p })).into_response(),
+        Err(e) if e.contains("not found") => json_err(StatusCode::NOT_FOUND, e),
+        Err(e) if e.contains("ViGEmBus") || e.contains("rolled back") => {
+            json_err(StatusCode::CONFLICT, e)
+        }
         Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }
 }
@@ -362,6 +408,86 @@ async fn api_profiles_save(
 ) -> Response {
     match state.save_custom_profile(profile) {
         Ok(p) => Json(serde_json::json!({ "ok": true, "profile": p })).into_response(),
+        Err(e) if e.contains("already exists") => json_err(StatusCode::CONFLICT, e),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn api_profiles_create(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<ProfileCreateReq>,
+) -> Response {
+    match state.create_custom_profile(body.name, body.description, body.players) {
+        Ok(p) => Json(serde_json::json!({ "ok": true, "profile": p })).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn api_profiles_save_as(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<ProfileCreateReq>,
+) -> Response {
+    match state.save_as_custom_profile(body.name, body.description, body.players) {
+        Ok(p) => Json(serde_json::json!({ "ok": true, "profile": p })).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn api_profiles_update(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<ProfileUpdateReq>,
+) -> Response {
+    match state.update_custom_profile(&body.id, body.name, body.description, body.players) {
+        Ok(p) => Json(serde_json::json!({ "ok": true, "profile": p })).into_response(),
+        Err(e) if e.contains("not found") => json_err(StatusCode::NOT_FOUND, e),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn api_profiles_rename(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<ProfileRenameReq>,
+) -> Response {
+    match state.rename_custom_profile(&body.id, body.name, body.description) {
+        Ok(p) => Json(serde_json::json!({ "ok": true, "profile": p })).into_response(),
+        Err(e) if e.contains("not found") => json_err(StatusCode::NOT_FOUND, e),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn api_profiles_duplicate(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<ProfileDuplicateReq>,
+) -> Response {
+    match state.duplicate_profile(&body.id, body.name) {
+        Ok(p) => Json(serde_json::json!({ "ok": true, "profile": p })).into_response(),
+        Err(e) if e.contains("not found") => json_err(StatusCode::NOT_FOUND, e),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn api_profiles_default(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<ProfileIdReq>,
+) -> Response {
+    match state.set_default_profile(&body.id) {
+        Ok(id) => Json(serde_json::json!({ "ok": true, "defaultProfile": id })).into_response(),
+        Err(e) if e.contains("not found") => json_err(StatusCode::NOT_FOUND, e),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn api_profiles_restore_default(
+    State(state): State<Arc<AppState>>,
+    body: Option<Json<ProfileOptionalIdReq>>,
+) -> Response {
+    let target = body.and_then(|b| b.0.id);
+    match state.restore_default_profile(target.as_deref()).await {
+        Ok(p) => Json(serde_json::json!({ "ok": true, "profile": p })).into_response(),
+        Err(e) if e.contains("not found") => json_err(StatusCode::NOT_FOUND, e),
+        Err(e) if e.contains("ViGEmBus") || e.contains("rolled back") => {
+            json_err(StatusCode::CONFLICT, e)
+        }
         Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }
 }
@@ -372,22 +498,41 @@ async fn api_profiles_delete(
 ) -> Response {
     match state.delete_custom_profile(&body.id) {
         Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) if e.contains("not found") => json_err(StatusCode::NOT_FOUND, e),
         Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ProfileImportReq {
     json: String,
+    #[serde(default)]
+    conflict_policy: crate::profiles::ImportConflictPolicy,
 }
 
 async fn api_profiles_import(
     State(state): State<Arc<AppState>>,
     Json(body): Json<ProfileImportReq>,
 ) -> Response {
-    match state.import_profile_json(&body.json) {
+    match state.import_profile_json_with_policy(&body.json, body.conflict_policy) {
         Ok(p) => Json(serde_json::json!({ "ok": true, "profile": p })).into_response(),
-        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(crate::session::ProfileImportError::Conflict {
+            existing_id,
+            existing_name,
+        }) => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "error": format!("Profile id '{existing_id}' already exists ('{existing_name}'). Choose 'keepBoth' or 'overwrite'."),
+                "code": "profile_id_conflict",
+                "existingId": existing_id,
+                "existingName": existing_name,
+            })),
+        )
+            .into_response(),
+        Err(crate::session::ProfileImportError::BadRequest(e)) => {
+            json_err(StatusCode::BAD_REQUEST, e)
+        }
     }
 }
 
@@ -395,7 +540,7 @@ async fn api_profiles_export(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Response {
-    let (_, profiles) = state.list_profiles();
+    let (_, _, profiles) = state.list_profiles();
     if let Some(p) = profiles.into_iter().find(|p| p.id == id) {
         Json(serde_json::json!(p)).into_response()
     } else {
@@ -629,7 +774,14 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
 }
 
 pub fn build_admin_router(state: Arc<AppState>) -> Router {
-    Router::new()
+    build_admin_router_with_extra(state, None)
+}
+
+pub fn build_admin_router_with_extra(
+    state: Arc<AppState>,
+    extra: Option<Router<Arc<AppState>>>,
+) -> Router {
+    let mut router = Router::new()
         .route("/", get(settings_page))
         .route("/api/info", get(api_info))
         .route("/api/qr", get(api_qr))
@@ -651,6 +803,16 @@ pub fn build_admin_router(state: Arc<AppState>) -> Router {
         .route("/api/profiles", get(api_profiles_list))
         .route("/api/profiles/apply", post(api_profiles_apply))
         .route("/api/profiles/save", post(api_profiles_save))
+        .route("/api/profiles/create", post(api_profiles_create))
+        .route("/api/profiles/save-as", post(api_profiles_save_as))
+        .route("/api/profiles/update", post(api_profiles_update))
+        .route("/api/profiles/rename", post(api_profiles_rename))
+        .route("/api/profiles/duplicate", post(api_profiles_duplicate))
+        .route("/api/profiles/default", post(api_profiles_default))
+        .route(
+            "/api/profiles/restore-default",
+            post(api_profiles_restore_default),
+        )
         .route("/api/profiles/delete", post(api_profiles_delete))
         .route("/api/profiles/import", post(api_profiles_import))
         .route("/api/profiles/export/{id}", get(api_profiles_export))
@@ -669,7 +831,13 @@ pub fn build_admin_router(state: Arc<AppState>) -> Router {
         .route("/api/diagnostics/clear", post(api_diagnostics_clear))
         .route("/api/diagnostics/export", get(api_diagnostics_export))
         .route("/api/app/shutdown", post(api_app_shutdown))
-        .route("/ws", get(ws_handler))
+        .route("/ws", get(ws_handler));
+
+    if let Some(extra_router) = extra {
+        router = router.merge(extra_router);
+    }
+
+    router
         .layer(DefaultBodyLimit::max(128 * 1024))
         .layer(middleware::from_fn_with_state(
             state.clone(),

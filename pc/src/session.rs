@@ -12,12 +12,13 @@ use crate::driver_setup::{
     create_default_driver_setup, DriverDiagnostic, DriverInstallOutcome, DriverSetupBackend,
 };
 use crate::keyboard::{
-    detect_keymap_conflicts, CompiledKeyMap, KeyMap, KeyboardBackend, SharedKeyboardState,
+    detect_keymap_conflicts, CompiledKeyMap, KeyMap, KeyMapConflict, KeyboardBackend,
+    SharedKeyboardState,
 };
 use crate::network::get_network_interfaces;
 use crate::profiles::{
-    all_profiles, find_profile, is_built_in_id, parse_import_profile, GameProfile,
-    MAX_CUSTOM_PROFILES,
+    built_in_profiles, find_profile, generate_custom_profile_id, is_built_in_id,
+    parse_import_profile, GameProfile, ImportConflictPolicy, MAX_CUSTOM_PROFILES,
 };
 use crate::protocol::{
     decode_disconnect, decode_input_report, decode_ping, decode_style_update,
@@ -50,6 +51,7 @@ pub const DEFAULT_INPUT_FRESHNESS_TIMEOUT: Duration = Duration::from_millis(300)
 pub const DEFAULT_SESSION_TIMEOUT: Duration = Duration::from_secs(10);
 pub const RUMBLE_REFRESH_INTERVAL: Duration = Duration::from_millis(1500);
 pub const TEST_RUMBLE_DURATION: Duration = Duration::from_millis(350);
+pub const MIN_TELEMETRY_BROADCAST_INTERVAL: Duration = Duration::from_millis(33);
 pub const QR_INVITE_TTL: Duration = Duration::from_secs(120);
 pub const MANUAL_CODE_TTL: Duration = Duration::from_secs(120);
 pub const PENDING_APPROVAL_TTL: Duration = Duration::from_secs(60);
@@ -61,6 +63,22 @@ pub const MAX_PENDING_APPROVALS: usize = 12;
 pub const MAX_APPROVED_CACHE: usize = 32;
 pub const MAX_MANUAL_FAILURES: u32 = 5;
 pub const APK_SHARE_DURATION: Duration = Duration::from_secs(600);
+
+#[derive(Debug, Clone)]
+pub enum ProfileImportError {
+    BadRequest(String),
+    Conflict {
+        existing_id: String,
+        existing_name: String,
+    },
+}
+
+struct MetaState {
+    active_profile: String,
+    default_profile: String,
+    custom_profiles: Vec<GameProfile>,
+    desktop: DesktopPreferences,
+}
 
 fn epoch_secs() -> u64 {
     SystemTime::now()
@@ -112,12 +130,18 @@ pub struct PlayerSnapshot {
     pub controller_state: String,
     pub input_stale: bool,
     pub packets_per_sec: u32,
+    pub received_packets: u64,
     pub accepted_packets: u64,
     pub rejected_packets: u64,
     pub dup_packets: u64,
     pub ooo_packets: u64,
+    pub keyboard_reports_applied: u64,
+    pub output_gen: u64,
+    pub queue_depth: usize,
     pub queue_overflow_drops: u64,
     pub rumble_active: bool,
+    pub game_rumble_large: u8,
+    pub game_rumble_small: u8,
     pub last_error: Option<String>,
     pub settings: PlayerSettings,
     pub report: GamepadReport,
@@ -200,10 +224,12 @@ struct PlayerSlot {
     connection_state: String,
     packets_this_sec: u32,
     packets_per_sec: u32,
+    received_packets: u64,
     accepted_packets: u64,
     rejected_packets: u64,
     dup_packets: u64,
     ooo_packets: u64,
+    keyboard_reports_applied: u64,
     rumble_active: bool,
     game_rumble_large: u8,
     game_rumble_small: u8,
@@ -226,10 +252,12 @@ impl PlayerSlot {
             connection_state: "waiting".to_string(),
             packets_this_sec: 0,
             packets_per_sec: 0,
+            received_packets: 0,
             accepted_packets: 0,
             rejected_packets: 0,
             dup_packets: 0,
             ooo_packets: 0,
+            keyboard_reports_applied: 0,
             rumble_active: false,
             game_rumble_large: 0,
             game_rumble_small: 0,
@@ -324,7 +352,11 @@ pub struct AppState {
     slots: Mutex<[PlayerSlot; MAX_PLAYERS]>,
     keyboard: Mutex<SharedKeyboardState>,
     pairing: Mutex<PairingStore>,
-    meta: Mutex<(String, Vec<GameProfile>, DesktopPreferences)>,
+    meta: Mutex<MetaState>,
+    built_in_profiles_cache: Vec<GameProfile>,
+    cached_conflicts: RwLock<Vec<KeyMapConflict>>,
+    cached_startup: RwLock<StartupStatus>,
+    last_telemetry_broadcast: Mutex<Instant>,
     device_scanner: RwLock<Arc<CachedDeviceScanner>>,
     driver_setup: RwLock<Arc<dyn DriverSetupBackend>>,
     startup_mgr: RwLock<Arc<dyn StartupManager>>,
@@ -384,6 +416,13 @@ impl AppState {
             create_default_scanner(),
             Duration::from_secs(2),
         ));
+        let startup_mgr = create_default_startup_manager();
+        let initial_startup = startup_mgr.status();
+        let built_in_cache = built_in_profiles(vigem_ok);
+        let initial_conflicts = {
+            let refs: [&KeyMap; MAX_PLAYERS] = std::array::from_fn(|i| &loaded.settings[i].key_map);
+            detect_keymap_conflicts(&refs)
+        };
 
         let slots_arr: [PlayerSlot; MAX_PLAYERS] =
             std::array::from_fn(|i| PlayerSlot::new(loaded.settings[i].clone()));
@@ -412,14 +451,23 @@ impl AppState {
                 legacy_client_warning: None,
                 system_notice: loaded.notice,
             }),
-            meta: Mutex::new((
-                loaded.active_profile,
-                loaded.custom_profiles,
-                loaded.desktop,
-            )),
+            meta: Mutex::new(MetaState {
+                active_profile: loaded.active_profile,
+                default_profile: loaded.default_profile,
+                custom_profiles: loaded.custom_profiles,
+                desktop: loaded.desktop,
+            }),
+            built_in_profiles_cache: built_in_cache,
+            cached_conflicts: RwLock::new(initial_conflicts),
+            cached_startup: RwLock::new(initial_startup),
+            last_telemetry_broadcast: Mutex::new(
+                Instant::now()
+                    .checked_sub(MIN_TELEMETRY_BROADCAST_INTERVAL)
+                    .unwrap_or_else(Instant::now),
+            ),
             device_scanner: RwLock::new(scanner),
             driver_setup: RwLock::new(create_default_driver_setup()),
-            startup_mgr: RwLock::new(create_default_startup_manager()),
+            startup_mgr: RwLock::new(startup_mgr),
             selected_ip: RwLock::new(String::new()),
             cached_active_ip: RwLock::new(initial_ip),
             apk_sha256: RwLock::new(initial_sha256),
@@ -515,7 +563,9 @@ impl AppState {
     }
 
     pub fn set_startup_manager(&self, mgr: Arc<dyn StartupManager>) {
+        let st = mgr.status();
         *self.startup_mgr.write().unwrap() = mgr;
+        *self.cached_startup.write().unwrap() = st;
     }
 
     pub fn request_shutdown(&self) {
@@ -719,12 +769,18 @@ impl AppState {
                 controller_state,
                 input_stale: slot.input_stale,
                 packets_per_sec: slot.packets_per_sec,
+                received_packets: slot.received_packets,
                 accepted_packets: slot.accepted_packets,
                 rejected_packets: slot.rejected_packets,
                 dup_packets: slot.dup_packets,
                 ooo_packets: slot.ooo_packets,
+                keyboard_reports_applied: slot.keyboard_reports_applied,
+                output_gen: slot.output_gen,
+                queue_depth: self.vigem.queue_depth(idx),
                 queue_overflow_drops: self.vigem.queue_overflow_drops(idx),
                 rumble_active: slot.rumble_active,
+                game_rumble_large: slot.game_rumble_large,
+                game_rumble_small: slot.game_rumble_small,
                 last_error: slot.last_error.clone(),
                 settings: slot.settings.clone(),
                 report: slot.report,
@@ -784,9 +840,15 @@ impl AppState {
         list
     }
 
-    pub fn list_profiles(&self) -> (String, Vec<GameProfile>) {
+    pub fn list_profiles(&self) -> (String, String, Vec<GameProfile>) {
         let m = self.meta.lock().unwrap();
-        (m.0.clone(), all_profiles(&m.1, self.vigem.is_available()))
+        let mut list = self.built_in_profiles_cache.clone();
+        for p in &m.custom_profiles {
+            let mut copy = p.clone();
+            copy.built_in = false;
+            list.push(copy);
+        }
+        (m.active_profile.clone(), m.default_profile.clone(), list)
     }
 
     pub fn driver_diagnostic(&self) -> DriverDiagnostic {
@@ -871,8 +933,8 @@ impl AppState {
     }
 
     pub fn desktop_settings(&self) -> (DesktopPreferences, StartupStatus) {
-        let prefs = self.meta.lock().unwrap().2.clone();
-        let st = self.startup_mgr.read().unwrap().status();
+        let prefs = self.meta.lock().unwrap().desktop.clone();
+        let st = self.cached_startup.read().unwrap().clone();
         (prefs, st)
     }
 
@@ -885,9 +947,9 @@ impl AppState {
         let (want_startup, want_min, want_dismiss) = {
             let m = self.meta.lock().unwrap();
             (
-                start_with_windows.unwrap_or(m.2.start_with_windows),
-                start_minimized.unwrap_or(m.2.start_minimized),
-                driver_prompt_dismissed.unwrap_or(m.2.driver_prompt_dismissed),
+                start_with_windows.unwrap_or(m.desktop.start_with_windows),
+                start_minimized.unwrap_or(m.desktop.start_minimized),
+                driver_prompt_dismissed.unwrap_or(m.desktop.driver_prompt_dismissed),
             )
         };
         let startup_mgr = self.startup_mgr.read().unwrap().clone();
@@ -900,13 +962,14 @@ impl AppState {
         } else {
             startup_mgr.status()
         };
+        *self.cached_startup.write().unwrap() = st.clone();
 
         let prefs = {
             let mut m = self.meta.lock().unwrap();
-            m.2.start_with_windows = want_startup && st.supported;
-            m.2.start_minimized = want_min;
-            m.2.driver_prompt_dismissed = want_dismiss;
-            m.2.clone()
+            m.desktop.start_with_windows = want_startup && st.supported;
+            m.desktop.start_minimized = want_min;
+            m.desktop.driver_prompt_dismissed = want_dismiss;
+            m.desktop.clone()
         };
         {
             let g = self.slots.lock().unwrap();
@@ -935,6 +998,11 @@ impl AppState {
         slot.test_rumble_until = None;
     }
 
+    fn recompute_keymap_conflicts(&self, guard: &[PlayerSlot; MAX_PLAYERS]) {
+        let refs: [&KeyMap; MAX_PLAYERS] = std::array::from_fn(|i| &guard[i].settings.key_map);
+        *self.cached_conflicts.write().unwrap() = detect_keymap_conflicts(&refs);
+    }
+
     pub fn state_payload(&self) -> serde_json::Value {
         let (driver_available, driver_status, driver_error) = match self.vigem.driver_state() {
             DriverState::Ready => (
@@ -950,14 +1018,10 @@ impl AppState {
             let p = self.pairing.lock().unwrap();
             (p.legacy_client_warning.clone(), p.system_notice.clone())
         };
-        let (active_profile, profiles) = self.list_profiles();
+        let (active_profile, default_profile, profiles) = self.list_profiles();
         let (desktop_prefs, startup) = self.desktop_settings();
-        let conflicts = {
-            let g = self.slots.lock().unwrap();
-            let refs: [&KeyMap; MAX_PLAYERS] = std::array::from_fn(|i| &g[i].settings.key_map);
-            detect_keymap_conflicts(&refs)
-        };
-        let diag_recent = self.diagnostics.recent(100);
+        let conflicts = self.cached_conflicts.read().unwrap().clone();
+        let diag_count = self.diagnostics.len();
         serde_json::json!({
             "app": "DualPad",
             "version": env!("CARGO_PKG_VERSION"),
@@ -970,6 +1034,7 @@ impl AppState {
             "systemNotice": notice,
             "settingsSaveError": self.config_writer.last_error(),
             "activeProfile": active_profile,
+            "defaultProfile": default_profile,
             "profiles": profiles,
             "keymapConflicts": conflicts,
             "desktop": desktop_prefs,
@@ -979,8 +1044,48 @@ impl AppState {
             "pairedDevices": self.paired_devices_view(),
             "apkShare": self.apk_share_status(),
             "windowsDevices": self.cached_windows_devices(),
-            "diagnosticsCount": diag_recent.len(),
+            "diagnosticsCount": diag_count,
         })
+    }
+
+    pub fn telemetry_payload(&self) -> serde_json::Value {
+        let g = self.slots.lock().unwrap();
+        let players: Vec<serde_json::Value> = (0..MAX_PLAYERS)
+            .map(|idx| {
+                let s = &g[idx];
+                let controller_state = match &s.controller_state {
+                    ControllerReadyState::Unplugged => "unplugged",
+                    ControllerReadyState::Initializing => "initializing",
+                    ControllerReadyState::Ready => "ready",
+                    ControllerReadyState::Error(_) => "error",
+                };
+                serde_json::json!({
+                    "slot": idx + 1,
+                    "connected": s.session.is_some(),
+                    "connectionState": s.connection_state,
+                    "inputStale": s.input_stale,
+                    "packetsPerSec": s.packets_per_sec,
+                    "receivedPackets": s.received_packets,
+                    "acceptedPackets": s.accepted_packets,
+                    "rejectedPackets": s.rejected_packets,
+                    "dupPackets": s.dup_packets,
+                    "oooPackets": s.ooo_packets,
+                    "keyboardReportsApplied": s.keyboard_reports_applied,
+                    "outputGen": s.output_gen,
+                    "queueDepth": self.vigem.queue_depth(idx),
+                    "queueOverflowDrops": self.vigem.queue_overflow_drops(idx),
+                    "rumbleActive": s.rumble_active,
+                    "gameRumbleLarge": s.game_rumble_large,
+                    "gameRumbleSmall": s.game_rumble_small,
+                    "controllerState": controller_state,
+                    "controllerKind": self.vigem.slot_kind(idx).map(|k| k.as_mode_str()),
+                    "xinputUserIndex": self.vigem.xinput_user_index(idx),
+                    "lastError": s.last_error,
+                    "report": s.report,
+                })
+            })
+            .collect();
+        serde_json::json!({ "players": players })
     }
 
     pub fn broadcast_state(&self) {
@@ -995,18 +1100,41 @@ impl AppState {
         let _ = self.ws_tx.send(msg);
     }
 
-    fn persist_settings_snapshot(&self, guard: &[PlayerSlot; MAX_PLAYERS]) {
-        let (active_profile, custom_profiles, desktop) = {
-            let m = self.meta.lock().unwrap();
-            (m.0.clone(), m.1.clone(), m.2.clone())
-        };
-        self.config_writer.save_persisted(PersistedSettings {
+    pub fn broadcast_telemetry(&self, force: bool) {
+        if self.ws_tx.receiver_count() == 0 {
+            return;
+        }
+        let now = Instant::now();
+        {
+            let mut last = self.last_telemetry_broadcast.lock().unwrap();
+            if !force && now.duration_since(*last) < MIN_TELEMETRY_BROADCAST_INTERVAL {
+                return;
+            }
+            *last = now;
+        }
+        let msg = serde_json::json!({
+            "event": "telemetry",
+            "payload": self.telemetry_payload(),
+        })
+        .to_string();
+        let _ = self.ws_tx.send(msg);
+    }
+
+    fn build_persisted_snapshot(&self, guard: &[PlayerSlot; MAX_PLAYERS]) -> PersistedSettings {
+        let m = self.meta.lock().unwrap();
+        PersistedSettings {
             schema_version: SETTINGS_SCHEMA_VERSION,
             players: std::array::from_fn(|i| guard[i].settings.clone()),
-            active_profile,
-            custom_profiles,
-            desktop,
-        });
+            active_profile: m.active_profile.clone(),
+            default_profile: m.default_profile.clone(),
+            custom_profiles: m.custom_profiles.clone(),
+            desktop: m.desktop.clone(),
+        }
+    }
+
+    fn persist_settings_snapshot(&self, guard: &[PlayerSlot; MAX_PLAYERS]) {
+        self.config_writer
+            .save_persisted(self.build_persisted_snapshot(guard));
     }
 
     fn persist_devices_snapshot(&self) {
@@ -1212,6 +1340,9 @@ impl AppState {
                     style_notify = Some((s.addr, pkt));
                 }
             }
+            if map_changed {
+                self.recompute_keymap_conflicts(&guard);
+            }
             self.persist_settings_snapshot(&guard);
         }
 
@@ -1237,129 +1368,439 @@ impl AppState {
         Ok(())
     }
 
+    fn apply_reconcile_action_result(
+        &self,
+        idx: usize,
+        action: ReconcileAction,
+    ) -> Result<(), String> {
+        match action {
+            ReconcileAction::None => Ok(()),
+            ReconcileAction::Unplug(gen) => self.vigem.unplug_generation(idx, gen),
+            ReconcileAction::Plug(gen, kind) => {
+                let _ = self.vigem.begin_generation(idx, gen);
+                self.vigem.plug_in_kind(idx, kind)
+            }
+            ReconcileAction::Replace(gen, kind) => self.vigem.replace_controller(idx, gen, kind),
+        }
+    }
+
+    /// Transactionally activate a profile:
+    /// 1. Preflight driver availability BEFORE mutating any port (never silently falls back to keyboard).
+    /// 2. Diff per port so unchanged ports keep active controllers, generations, keyboard keys, and rumble.
+    /// 3. Roll back all changed ports if controller initialization or settings persistence fails.
     pub async fn apply_profile(&self, profile_id: &str) -> Result<GameProfile, String> {
         let vigem_ok = self.vigem.is_available();
         let profile = {
             let m = self.meta.lock().unwrap();
-            find_profile(profile_id, &m.1, vigem_ok)
+            find_profile(profile_id, &m.custom_profiles, vigem_ok)
                 .ok_or_else(|| format!("Profile '{profile_id}' not found"))?
         };
         profile.validate()?;
 
-        let mut clamped_any = false;
-        let (notifies, actions) = {
-            let mut g = self.slots.lock().unwrap();
-            if let Ok(mut kb) = self.keyboard.lock() {
-                let _ = kb.release_all();
+        // Preflight check: refuse silent fallback from virtual controller modes to keyboard.
+        let mut unavailable_ports = Vec::new();
+        for (idx, ps) in profile.players.iter().enumerate() {
+            if is_virtual_mode(&ps.output_mode) && !vigem_ok {
+                unavailable_ports.push(format!("P{} ({})", idx + 1, ps.output_mode));
             }
+        }
+        if !unavailable_ports.is_empty() {
+            let msg = format!(
+                "Cannot activate profile '{}': {} require ViGEmBus, which is unavailable on this host. Install ViGEmBus or choose a keyboard profile (e.g. 'Keyboard Multiplayer').",
+                profile.name,
+                unavailable_ports.join(", ")
+            );
+            self.diagnostics.warn("profile", &msg);
+            return Err(msg);
+        }
+
+        let prev_active_profile = self.meta.lock().unwrap().active_profile.clone();
+        let (prev_settings, changed_slots, mode_changed_slots, notifies, actions, persisted) = {
+            let mut g = self.slots.lock().unwrap();
+            let prev_settings: [PlayerSettings; MAX_PLAYERS] =
+                std::array::from_fn(|i| g[i].settings.clone());
+            let mut changed_slots = [false; MAX_PLAYERS];
+            let mut mode_changed_slots = [false; MAX_PLAYERS];
             let mut notifies = Vec::new();
             let mut actions: [ReconcileAction; MAX_PLAYERS] =
                 std::array::from_fn(|_| ReconcileAction::None);
+
             for (idx, p) in g.iter_mut().enumerate() {
-                let mut next = profile.players[idx].clone();
-                if !vigem_ok && is_virtual_mode(&next.output_mode) {
-                    next.output_mode = "keyboard".to_string();
-                    clamped_any = true;
+                let next = profile.players[idx].clone();
+                if next == p.settings {
+                    continue;
                 }
-                let old_kind = mode_to_kind(&p.settings.output_mode);
-                let new_kind = mode_to_kind(&next.output_mode);
-                p.output_gen = p.output_gen.wrapping_add(1);
-                p.report = GamepadReport::default();
-                Self::clear_rumble_state(p);
-                actions[idx] = match (p.session.is_some(), old_kind, new_kind) {
-                    (true, Some(ok), Some(nk)) if ok != nk => {
-                        ReconcileAction::Replace(p.output_gen, nk)
-                    }
-                    (true, _, Some(nk)) => ReconcileAction::Plug(p.output_gen, nk),
-                    (_, Some(_), None) | (false, _, _) => ReconcileAction::Unplug(p.output_gen),
-                    _ => ReconcileAction::None,
-                };
-                p.compiled_map = next.key_map.compile();
+                changed_slots[idx] = true;
+                let mode_changed = p.settings.output_mode != next.output_mode;
+                let map_changed = p.settings.key_map != next.key_map;
                 let style_changed = p.settings.style != next.style;
-                p.settings = next;
-                if let Some(s) = p.session.as_mut() {
-                    s.server_seq = s.server_seq.wrapping_add(1);
-                    let style_byte = if style_changed {
-                        if p.settings.style == "xbox" {
-                            STYLE_XBOX
-                        } else {
-                            STYLE_PS
-                        }
-                    } else {
-                        STYLE_UNCHANGED
-                    };
-                    let mut flags = STATUS_FLAG_RUMBLE_VALID;
-                    if style_changed {
-                        flags |= STATUS_FLAG_STYLE_CHANGED;
+                let rumble_disabled = p.settings.rumble_enabled && !next.rumble_enabled;
+                let stop_rumble = rumble_disabled || mode_changed;
+
+                if mode_changed || map_changed {
+                    if let Ok(mut kb) = self.keyboard.lock() {
+                        let _ = kb.release_slot(idx);
                     }
-                    let pkt = encode_status_event(
-                        &StatusEventPacket {
-                            session_id: s.session_id,
-                            server_seq: s.server_seq,
-                            assigned_slot: (idx + 1) as u8,
-                            large_motor: 0,
-                            small_motor: 0,
-                            style_update: style_byte,
-                            event_flags: flags,
-                        },
-                        &s.session_key,
-                    );
-                    notifies.push((s.addr, pkt));
+                }
+                if mode_changed {
+                    mode_changed_slots[idx] = true;
+                    let old_kind = mode_to_kind(&p.settings.output_mode);
+                    let new_kind = mode_to_kind(&next.output_mode);
+                    p.output_gen = p.output_gen.wrapping_add(1);
+                    p.report = GamepadReport::default();
+                    actions[idx] = match (p.session.is_some(), old_kind, new_kind) {
+                        (true, Some(ok), Some(nk)) if ok != nk => {
+                            ReconcileAction::Replace(p.output_gen, nk)
+                        }
+                        (true, _, Some(nk)) => ReconcileAction::Plug(p.output_gen, nk),
+                        (_, Some(_), None) | (false, _, _) => ReconcileAction::Unplug(p.output_gen),
+                        _ => ReconcileAction::None,
+                    };
+                }
+                if stop_rumble {
+                    Self::clear_rumble_state(p);
+                }
+                if map_changed {
+                    p.compiled_map = next.key_map.compile();
+                }
+                p.settings = next;
+
+                if style_changed || stop_rumble {
+                    if let Some(s) = p.session.as_mut() {
+                        s.server_seq = s.server_seq.wrapping_add(1);
+                        let style_byte = if style_changed {
+                            if p.settings.style == "xbox" {
+                                STYLE_XBOX
+                            } else {
+                                STYLE_PS
+                            }
+                        } else {
+                            STYLE_UNCHANGED
+                        };
+                        let mut flags = 0u8;
+                        if style_changed {
+                            flags |= STATUS_FLAG_STYLE_CHANGED;
+                        }
+                        if stop_rumble {
+                            flags |= STATUS_FLAG_RUMBLE_VALID;
+                        }
+                        let pkt = encode_status_event(
+                            &StatusEventPacket {
+                                session_id: s.session_id,
+                                server_seq: s.server_seq,
+                                assigned_slot: (idx + 1) as u8,
+                                large_motor: 0,
+                                small_motor: 0,
+                                style_update: style_byte,
+                                event_flags: flags,
+                            },
+                            &s.session_key,
+                        );
+                        notifies.push((s.addr, pkt));
+                    }
                 }
             }
+
             {
                 let mut m = self.meta.lock().unwrap();
-                m.0 = profile.id.clone();
+                m.active_profile = profile.id.clone();
             }
-            self.persist_settings_snapshot(&g);
-            (notifies, actions)
+            self.recompute_keymap_conflicts(&g);
+            let persisted = self.build_persisted_snapshot(&g);
+            (
+                prev_settings,
+                changed_slots,
+                mode_changed_slots,
+                notifies,
+                actions,
+                persisted,
+            )
         };
 
+        let mut transition_err: Option<String> = None;
+        let mut reconciled_any = false;
+        let mut touched_controller_indices = Vec::new();
         for (idx, act) in actions.into_iter().enumerate() {
-            self.apply_reconcile_action(idx, act);
+            if !matches!(act, ReconcileAction::None) {
+                reconciled_any = true;
+                touched_controller_indices.push(idx);
+                let res = self.apply_reconcile_action_result(idx, act);
+                let settled = match res {
+                    Ok(()) => {
+                        let vigem = self.vigem.clone();
+                        tokio::task::spawn_blocking(move || {
+                            vigem.wait_slot_settled(idx, Duration::from_secs(3))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("Controller worker wait failed: {e}")))
+                    }
+                    Err(e) => Err(e),
+                };
+                if let Err(e) = settled {
+                    transition_err = Some(format!("P{} transition failed: {e}", idx + 1));
+                    break;
+                }
+            }
         }
+
+        if transition_err.is_none() {
+            if let Err(e) = self.config_writer.save_persisted_sync(persisted).await {
+                transition_err = Some(format!("Settings persistence failed: {e}"));
+            }
+        }
+
+        if let Some(err_msg) = transition_err {
+            // Roll back changed ports so the system stays in its last coherent configuration.
+            let rollback_actions = {
+                let mut g = self.slots.lock().unwrap();
+                let mut rb_actions: [ReconcileAction; MAX_PLAYERS] =
+                    std::array::from_fn(|_| ReconcileAction::None);
+                for (idx, p) in g.iter_mut().enumerate() {
+                    if !changed_slots[idx] {
+                        continue;
+                    }
+                    let orig = prev_settings[idx].clone();
+                    if p.settings.key_map != orig.key_map
+                        || p.settings.output_mode != orig.output_mode
+                    {
+                        if let Ok(mut kb) = self.keyboard.lock() {
+                            let _ = kb.release_slot(idx);
+                        }
+                        p.compiled_map = orig.key_map.compile();
+                    }
+                    if mode_changed_slots[idx] && touched_controller_indices.contains(&idx) {
+                        let cur_kind = mode_to_kind(&p.settings.output_mode);
+                        let orig_kind = mode_to_kind(&orig.output_mode);
+                        p.output_gen = p.output_gen.wrapping_add(1);
+                        p.report = GamepadReport::default();
+                        rb_actions[idx] = match (p.session.is_some(), cur_kind, orig_kind) {
+                            (true, Some(ck), Some(ok)) if ck != ok => {
+                                ReconcileAction::Replace(p.output_gen, ok)
+                            }
+                            (true, _, Some(ok)) => ReconcileAction::Plug(p.output_gen, ok),
+                            (_, Some(_), None) | (false, _, _) => {
+                                ReconcileAction::Unplug(p.output_gen)
+                            }
+                            _ => ReconcileAction::None,
+                        };
+                    }
+                    p.settings = orig;
+                }
+                {
+                    let mut m = self.meta.lock().unwrap();
+                    m.active_profile = prev_active_profile;
+                }
+                self.recompute_keymap_conflicts(&g);
+                rb_actions
+            };
+            for (idx, act) in rollback_actions.into_iter().enumerate() {
+                if !matches!(act, ReconcileAction::None) {
+                    let _ = self.apply_reconcile_action_result(idx, act);
+                    let vigem = self.vigem.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        vigem.wait_slot_settled(idx, Duration::from_secs(2))
+                    })
+                    .await;
+                }
+            }
+            let full_err = format!(
+                "Profile '{}' rolled back to previous configuration: {err_msg}",
+                profile.name
+            );
+            self.diagnostics.error("profile", &full_err);
+            self.broadcast_state();
+            return Err(full_err);
+        }
+
         for (addr, pkt) in notifies {
             let _ = self.udp_socket.send_to(&pkt, addr).await;
         }
-        if clamped_any {
-            let mut p = self.pairing.lock().unwrap();
-            p.system_notice = Some(format!(
-                "Activated profile '{}' in Keyboard fallback mode because ViGEmBus is unavailable on this host.",
-                profile.name
-            ));
+        self.diagnostics.info(
+            "profile",
+            &format!(
+                "Activated profile '{}' (id={}, changedPorts={})",
+                profile.name,
+                profile.id,
+                changed_slots.iter().filter(|&&c| c).count()
+            ),
+        );
+        if reconciled_any {
+            self.trigger_async_device_scan();
         }
-        self.diagnostics
-            .info("profile", &format!("Activated profile '{}'", profile.id));
-        self.trigger_async_device_scan();
         self.broadcast_state();
         Ok(profile)
     }
 
-    pub fn save_custom_profile(&self, mut profile: GameProfile) -> Result<GameProfile, String> {
-        profile.built_in = false;
-        if is_built_in_id(&profile.id) {
-            return Err("Cannot overwrite built-in profile".to_string());
-        }
+    pub fn create_custom_profile(
+        &self,
+        name: String,
+        description: String,
+        players_opt: Option<[PlayerSettings; MAX_PLAYERS]>,
+    ) -> Result<GameProfile, String> {
+        let players = players_opt.unwrap_or_else(|| {
+            let g = self.slots.lock().unwrap();
+            std::array::from_fn(|i| g[i].settings.clone())
+        });
+        let profile = GameProfile {
+            id: generate_custom_profile_id(),
+            name: name.trim().to_string(),
+            description: description.trim().to_string(),
+            built_in: false,
+            players,
+        };
         profile.validate()?;
         {
             let mut m = self.meta.lock().unwrap();
-            if let Some(existing) = m.1.iter_mut().find(|p| p.id == profile.id) {
-                *existing = profile.clone();
-            } else {
-                if m.1.len() >= MAX_CUSTOM_PROFILES {
-                    return Err(format!(
-                        "Custom profile limit ({MAX_CUSTOM_PROFILES}) reached"
-                    ));
-                }
-                m.1.push(profile.clone());
+            if m.custom_profiles.len() >= MAX_CUSTOM_PROFILES {
+                return Err(format!(
+                    "Custom profile limit ({MAX_CUSTOM_PROFILES}) reached"
+                ));
             }
+            m.custom_profiles.push(profile.clone());
         }
         {
             let g = self.slots.lock().unwrap();
             self.persist_settings_snapshot(&g);
         }
-        self.diagnostics
-            .info("profile", &format!("Saved custom profile '{}'", profile.id));
+        self.diagnostics.info(
+            "profile",
+            &format!(
+                "Created custom profile '{}' (id={})",
+                profile.name, profile.id
+            ),
+        );
+        self.broadcast_state();
+        Ok(profile)
+    }
+
+    pub fn save_as_custom_profile(
+        &self,
+        name: String,
+        description: String,
+        players_opt: Option<[PlayerSettings; MAX_PLAYERS]>,
+    ) -> Result<GameProfile, String> {
+        self.create_custom_profile(name, description, players_opt)
+    }
+
+    pub fn update_custom_profile(
+        &self,
+        id: &str,
+        name_opt: Option<String>,
+        description_opt: Option<String>,
+        players_opt: Option<[PlayerSettings; MAX_PLAYERS]>,
+    ) -> Result<GameProfile, String> {
+        if is_built_in_id(id) {
+            return Err("Cannot modify built-in profile".to_string());
+        }
+        let updated = {
+            let mut m = self.meta.lock().unwrap();
+            let existing = m
+                .custom_profiles
+                .iter_mut()
+                .find(|p| p.id == id)
+                .ok_or_else(|| format!("Custom profile '{id}' not found"))?;
+            let mut candidate = existing.clone();
+            if let Some(n) = name_opt {
+                candidate.name = n.trim().to_string();
+            }
+            if let Some(d) = description_opt {
+                candidate.description = d.trim().to_string();
+            }
+            if let Some(pl) = players_opt {
+                candidate.players = pl;
+            }
+            candidate.built_in = false;
+            candidate.validate()?;
+            *existing = candidate.clone();
+            candidate
+        };
+        {
+            let g = self.slots.lock().unwrap();
+            self.persist_settings_snapshot(&g);
+        }
+        self.diagnostics.info(
+            "profile",
+            &format!(
+                "Updated custom profile '{}' (id={})",
+                updated.name, updated.id
+            ),
+        );
+        self.broadcast_state();
+        Ok(updated)
+    }
+
+    pub fn rename_custom_profile(
+        &self,
+        id: &str,
+        new_name: String,
+        new_description_opt: Option<String>,
+    ) -> Result<GameProfile, String> {
+        self.update_custom_profile(id, Some(new_name), new_description_opt, None)
+    }
+
+    pub fn duplicate_profile(
+        &self,
+        source_id: &str,
+        new_name_opt: Option<String>,
+    ) -> Result<GameProfile, String> {
+        let vigem_ok = self.vigem.is_available();
+        let src = {
+            let m = self.meta.lock().unwrap();
+            find_profile(source_id, &m.custom_profiles, vigem_ok)
+                .ok_or_else(|| format!("Profile '{source_id}' not found"))?
+        };
+        let copy_name = match new_name_opt {
+            Some(n) if !n.trim().is_empty() => n.trim().to_string(),
+            _ => {
+                let suffix = " (Copy)";
+                let max_base = crate::profiles::MAX_PROFILE_NAME_LEN.saturating_sub(suffix.len());
+                let base: String = src.name.chars().take(max_base).collect();
+                format!("{base}{suffix}")
+            }
+        };
+        self.create_custom_profile(copy_name, src.description, Some(src.players))
+    }
+
+    /// Saves a brand-new custom profile; never silently overwrites an existing profile ID.
+    pub fn save_custom_profile(&self, mut profile: GameProfile) -> Result<GameProfile, String> {
+        profile.built_in = false;
+        let id_trimmed = profile.id.trim().to_string();
+        if id_trimmed.is_empty() {
+            profile.id = generate_custom_profile_id();
+        } else {
+            profile.id = id_trimmed;
+        }
+        if is_built_in_id(&profile.id) {
+            return Err("Cannot overwrite built-in profile".to_string());
+        }
+        profile.name = profile.name.trim().to_string();
+        profile.validate()?;
+        {
+            let mut m = self.meta.lock().unwrap();
+            if m.custom_profiles.iter().any(|p| p.id == profile.id) {
+                return Err(format!(
+                    "Profile id '{}' already exists; use update or choose a new profile.",
+                    profile.id
+                ));
+            }
+            if m.custom_profiles.len() >= MAX_CUSTOM_PROFILES {
+                return Err(format!(
+                    "Custom profile limit ({MAX_CUSTOM_PROFILES}) reached"
+                ));
+            }
+            m.custom_profiles.push(profile.clone());
+        }
+        {
+            let g = self.slots.lock().unwrap();
+            self.persist_settings_snapshot(&g);
+        }
+        self.diagnostics.info(
+            "profile",
+            &format!(
+                "Saved custom profile '{}' (id={})",
+                profile.name, profile.id
+            ),
+        );
         self.broadcast_state();
         Ok(profile)
     }
@@ -1370,12 +1811,15 @@ impl AppState {
         }
         let removed = {
             let mut m = self.meta.lock().unwrap();
-            let before = m.1.len();
-            m.1.retain(|p| p.id != id);
-            if m.0 == id {
-                m.0 = "default".to_string();
+            let before = m.custom_profiles.len();
+            m.custom_profiles.retain(|p| p.id != id);
+            if m.active_profile == id {
+                m.active_profile = "default".to_string();
             }
-            m.1.len() != before
+            if m.default_profile == id {
+                m.default_profile = "default".to_string();
+            }
+            m.custom_profiles.len() != before
         };
         if !removed {
             return Err("Custom profile not found".to_string());
@@ -1389,8 +1833,98 @@ impl AppState {
     }
 
     pub fn import_profile_json(&self, raw: &str) -> Result<GameProfile, String> {
-        let parsed = parse_import_profile(raw)?;
-        self.save_custom_profile(parsed)
+        self.import_profile_json_with_policy(raw, ImportConflictPolicy::KeepBoth)
+            .map_err(|e| match e {
+                ProfileImportError::BadRequest(msg) => msg,
+                ProfileImportError::Conflict { existing_id, .. } => {
+                    format!("Profile id '{existing_id}' already exists")
+                }
+            })
+    }
+
+    pub fn import_profile_json_with_policy(
+        &self,
+        raw: &str,
+        policy: ImportConflictPolicy,
+    ) -> Result<GameProfile, ProfileImportError> {
+        let mut parsed = parse_import_profile(raw).map_err(ProfileImportError::BadRequest)?;
+        let saved = {
+            let mut m = self.meta.lock().unwrap();
+            if let Some(pos) = m.custom_profiles.iter().position(|p| p.id == parsed.id) {
+                match policy {
+                    ImportConflictPolicy::Reject => {
+                        return Err(ProfileImportError::Conflict {
+                            existing_id: m.custom_profiles[pos].id.clone(),
+                            existing_name: m.custom_profiles[pos].name.clone(),
+                        });
+                    }
+                    ImportConflictPolicy::KeepBoth => {
+                        if m.custom_profiles.len() >= MAX_CUSTOM_PROFILES {
+                            return Err(ProfileImportError::BadRequest(format!(
+                                "Custom profile limit ({MAX_CUSTOM_PROFILES}) reached"
+                            )));
+                        }
+                        parsed.id = generate_custom_profile_id();
+                        m.custom_profiles.push(parsed.clone());
+                    }
+                    ImportConflictPolicy::Overwrite => {
+                        m.custom_profiles[pos] = parsed.clone();
+                    }
+                }
+            } else {
+                if m.custom_profiles.len() >= MAX_CUSTOM_PROFILES {
+                    return Err(ProfileImportError::BadRequest(format!(
+                        "Custom profile limit ({MAX_CUSTOM_PROFILES}) reached"
+                    )));
+                }
+                m.custom_profiles.push(parsed.clone());
+            }
+            parsed
+        };
+        {
+            let g = self.slots.lock().unwrap();
+            self.persist_settings_snapshot(&g);
+        }
+        self.diagnostics.info(
+            "profile",
+            &format!("Imported profile '{}' (id={})", saved.name, saved.id),
+        );
+        self.broadcast_state();
+        Ok(saved)
+    }
+
+    pub fn set_default_profile(&self, id: &str) -> Result<String, String> {
+        let vigem_ok = self.vigem.is_available();
+        let chosen_id = {
+            let mut m = self.meta.lock().unwrap();
+            let found = find_profile(id, &m.custom_profiles, vigem_ok)
+                .ok_or_else(|| format!("Profile '{id}' not found"))?;
+            m.default_profile = found.id.clone();
+            found.id
+        };
+        {
+            let g = self.slots.lock().unwrap();
+            self.persist_settings_snapshot(&g);
+        }
+        self.broadcast_state();
+        Ok(chosen_id)
+    }
+
+    pub async fn restore_default_profile(
+        &self,
+        target_id_opt: Option<&str>,
+    ) -> Result<GameProfile, String> {
+        let target_id = match target_id_opt {
+            Some(t) if !t.trim().is_empty() => t.trim().to_string(),
+            _ => self.meta.lock().unwrap().default_profile.clone(),
+        };
+        match self.apply_profile(&target_id).await {
+            Ok(p) => Ok(p),
+            Err(_) if target_id_opt.is_none() && target_id != "default" => {
+                self.apply_profile("default").await
+            }
+            Err(e) => Err(e),
+        }
     }
 
     fn set_slot_error(&self, idx: usize, err: String) {
@@ -1680,7 +2214,7 @@ impl AppState {
         if let Some((addr, pkt)) = notify {
             let _ = self.udp_socket.send_to(&pkt, addr).await;
         }
-        self.broadcast_state();
+        self.broadcast_telemetry(true);
     }
 
     pub async fn test_rumble(&self, slot: usize) -> Result<(), String> {
@@ -2357,6 +2891,7 @@ impl AppState {
                 return;
             };
             let slot = &mut g[idx];
+            slot.received_packets = slot.received_packets.saturating_add(1);
             let sess = slot.session.as_ref().unwrap();
             let Ok(pkt) = decode_input_report(buf, &sess.session_key) else {
                 slot.rejected_packets += 1;
@@ -2411,7 +2946,7 @@ impl AppState {
                 submit_virt = Some((idx, slot.output_gen, kind, need_plug, report));
             } else if slot.settings.output_mode == "keyboard" {
                 if let Ok(mut kb) = self.keyboard.lock() {
-                    if let Err(e) = kb.apply_report_with_thresholds(
+                    match kb.apply_report_with_thresholds(
                         idx,
                         &report,
                         &slot.compiled_map,
@@ -2419,7 +2954,13 @@ impl AppState {
                         rdz,
                         trig_thr,
                     ) {
-                        slot.last_error = Some(e);
+                        Ok(()) => {
+                            slot.keyboard_reports_applied =
+                                slot.keyboard_reports_applied.saturating_add(1);
+                        }
+                        Err(e) => {
+                            slot.last_error = Some(e);
+                        }
                     }
                 }
             }
@@ -2437,7 +2978,7 @@ impl AppState {
             }
         }
         if should_broadcast {
-            self.broadcast_state();
+            self.broadcast_telemetry(false);
         }
     }
 
@@ -2581,6 +3122,7 @@ impl AppState {
     pub async fn tick_watchdog(&self, now: Instant, roll_hz: bool) {
         let mut any_connected = false;
         let mut state_changed = false;
+        let mut hz_changed = false;
         let mut stale_slots: Vec<(
             usize,
             u64,
@@ -2621,6 +3163,9 @@ impl AppState {
                         state_changed = true;
                     }
                     if roll_hz {
+                        if g[idx].packets_per_sec != g[idx].packets_this_sec {
+                            hz_changed = true;
+                        }
                         g[idx].packets_per_sec = g[idx].packets_this_sec;
                         g[idx].packets_this_sec = 0;
                     }
@@ -2720,6 +3265,9 @@ impl AppState {
                     }
                 }
                 if roll_hz {
+                    if slot.packets_per_sec != slot.packets_this_sec {
+                        hz_changed = true;
+                    }
                     slot.packets_per_sec = slot.packets_this_sec;
                     slot.packets_this_sec = 0;
                 }
@@ -2756,8 +3304,10 @@ impl AppState {
             self.trigger_async_device_scan();
         }
 
-        if state_changed || any_connected || roll_hz {
+        if state_changed {
             self.broadcast_state();
+        } else if any_connected || hz_changed {
+            self.broadcast_telemetry(false);
         }
     }
 
@@ -2801,6 +3351,25 @@ impl AppState {
             .lock()
             .map(|kb| kb.held_count(binding))
             .unwrap_or(0)
+    }
+
+    pub fn keyboard_held_summary(&self) -> Vec<serde_json::Value> {
+        let Ok(kb) = self.keyboard.lock() else {
+            return Vec::new();
+        };
+        let mut bindings = kb.active_bindings();
+        bindings.sort_by_key(|b| (b.vk, b.extended, b.scan_override));
+        bindings
+            .into_iter()
+            .map(|b| {
+                serde_json::json!({
+                    "vk": b.vk,
+                    "scanOverride": b.scan_override,
+                    "extended": b.extended,
+                    "refcount": kb.held_count(b),
+                })
+            })
+            .collect()
     }
 
     pub fn style_of_slot(&self, idx: usize) -> String {

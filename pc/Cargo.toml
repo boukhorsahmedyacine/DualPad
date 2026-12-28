@@ -5,6 +5,19 @@ edition = "2021"
 description = "DualPad PC — 4-Player Wi-Fi Phone Gamepad Hub (Xbox 360 & DualShock 4 via ViGEmBus + Keyboard Mode)"
 license = "MIT"
 
+[features]
+default = []
+test-harness = []
+
+[[bin]]
+name = "dualpad-pc"
+path = "src/main.rs"
+
+[[bin]]
+name = "dualpad-test-harness"
+path = "src/bin/dualpad_test_harness.rs"
+required-features = ["test-harness"]
+
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"

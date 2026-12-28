@@ -118,6 +118,8 @@ pub struct PersistedSettings {
     pub players: [PlayerSettings; MAX_PLAYERS],
     #[serde(default = "default_active_profile")]
     pub active_profile: String,
+    #[serde(default = "default_active_profile")]
+    pub default_profile: String,
     #[serde(default)]
     pub custom_profiles: Vec<GameProfile>,
     #[serde(default)]
@@ -132,6 +134,8 @@ struct FlexiblePersistedSettings {
     players: Vec<PlayerSettings>,
     #[serde(default = "default_active_profile")]
     active_profile: String,
+    #[serde(default = "default_active_profile")]
+    default_profile: String,
     #[serde(default)]
     custom_profiles: Vec<GameProfile>,
     #[serde(default)]
@@ -166,6 +170,7 @@ pub struct PersistedDevices {
 pub struct LoadResult {
     pub settings: [PlayerSettings; MAX_PLAYERS],
     pub active_profile: String,
+    pub default_profile: String,
     pub custom_profiles: Vec<GameProfile>,
     pub desktop: DesktopPreferences,
     pub notice: Option<String>,
@@ -176,6 +181,7 @@ impl LoadResult {
         Self {
             settings: std::array::from_fn(|i| PlayerSettings::default_for_slot(i + 1, vigem_ok)),
             active_profile: default_active_profile(),
+            default_profile: default_active_profile(),
             custom_profiles: Vec::new(),
             desktop: DesktopPreferences::default(),
             notice,
@@ -398,12 +404,29 @@ fn parse_and_validate_settings(
         players[idx] = p;
     }
     let mut custom_profiles = Vec::new();
+    let mut seen_ids = std::collections::HashSet::new();
+    let mut deduped_any = false;
     for mut cp in parsed.custom_profiles {
         cp.built_in = false;
+        let id_trimmed = cp.id.trim().to_string();
+        if id_trimmed.is_empty()
+            || crate::profiles::is_built_in_id(&id_trimmed)
+            || seen_ids.contains(&id_trimmed)
+        {
+            cp.id = crate::profiles::generate_custom_profile_id();
+            deduped_any = true;
+        }
         if cp.validate().is_ok() {
+            seen_ids.insert(cp.id.clone());
             custom_profiles.push(cp);
         }
     }
+    let migrated = migrated || deduped_any;
+    let default_profile = if parsed.default_profile.trim().is_empty() {
+        default_active_profile()
+    } else {
+        parsed.default_profile
+    };
     Ok((
         PersistedSettings {
             schema_version: SETTINGS_SCHEMA_VERSION,
@@ -413,6 +436,7 @@ fn parse_and_validate_settings(
             } else {
                 parsed.active_profile
             },
+            default_profile,
             custom_profiles,
             desktop: parsed.desktop,
         },
@@ -450,6 +474,7 @@ pub fn load_settings_with_migration(
                     return LoadResult {
                         settings: persisted.players,
                         active_profile: persisted.active_profile,
+                        default_profile: persisted.default_profile,
                         custom_profiles: persisted.custom_profiles,
                         desktop: persisted.desktop,
                         notice,
@@ -487,6 +512,7 @@ pub fn load_settings_with_migration(
                                     return LoadResult {
                                         settings: persisted.players,
                                         active_profile: persisted.active_profile,
+                                        default_profile: persisted.default_profile,
                                         custom_profiles: persisted.custom_profiles,
                                         desktop: persisted.desktop,
                                         notice: Some(format!(
@@ -500,6 +526,7 @@ pub fn load_settings_with_migration(
                                 return LoadResult {
                                     settings: persisted.players,
                                     active_profile: persisted.active_profile,
+                                    default_profile: persisted.default_profile,
                                     custom_profiles: persisted.custom_profiles,
                                     desktop: persisted.desktop,
                                     notice: Some(format!(
@@ -512,6 +539,7 @@ pub fn load_settings_with_migration(
                         return LoadResult {
                             settings: persisted.players,
                             active_profile: persisted.active_profile,
+                            default_profile: persisted.default_profile,
                             custom_profiles: persisted.custom_profiles,
                             desktop: persisted.desktop,
                             notice: Some(format!(
@@ -571,6 +599,10 @@ pub fn save_paired_devices(
 
 enum PersistJob {
     Settings(Box<PersistedSettings>),
+    SettingsSync(
+        Box<PersistedSettings>,
+        tokio::sync::oneshot::Sender<Result<(), String>>,
+    ),
     Devices(HashMap<String, PairedDeviceRecord>),
     Flush(tokio::sync::oneshot::Sender<()>),
 }
@@ -592,24 +624,38 @@ impl ConfigWriter {
         tokio::spawn(async move {
             while let Some(job) = rx.recv().await {
                 let mut latest_settings: Option<PersistedSettings> = None;
+                let mut sync_waiters: Vec<tokio::sync::oneshot::Sender<Result<(), String>>> =
+                    Vec::new();
                 let mut latest_devices = None;
                 let mut flushes = Vec::new();
 
                 let push =
                     |j: PersistJob,
                      ls: &mut Option<PersistedSettings>,
+                     sw: &mut Vec<tokio::sync::oneshot::Sender<Result<(), String>>>,
                      ld: &mut Option<HashMap<String, PairedDeviceRecord>>,
                      fl: &mut Vec<tokio::sync::oneshot::Sender<()>>| match j {
                         PersistJob::Settings(s) => *ls = Some(*s),
+                        PersistJob::SettingsSync(s, reply) => {
+                            *ls = Some(*s);
+                            sw.push(reply);
+                        }
                         PersistJob::Devices(d) => *ld = Some(d),
                         PersistJob::Flush(ch) => fl.push(ch),
                     };
 
-                push(job, &mut latest_settings, &mut latest_devices, &mut flushes);
+                push(
+                    job,
+                    &mut latest_settings,
+                    &mut sync_waiters,
+                    &mut latest_devices,
+                    &mut flushes,
+                );
                 while let Ok(next) = rx.try_recv() {
                     push(
                         next,
                         &mut latest_settings,
+                        &mut sync_waiters,
                         &mut latest_devices,
                         &mut flushes,
                     );
@@ -625,7 +671,14 @@ impl ConfigWriter {
                     })
                     .await
                     .unwrap_or_else(|e| Err(format!("Writer task failed: {e}")));
-                    *err_ref.lock().unwrap() = res.err();
+                    *err_ref.lock().unwrap() = res.as_ref().err().cloned();
+                    for waiter in sync_waiters {
+                        let _ = waiter.send(res.clone());
+                    }
+                } else {
+                    for waiter in sync_waiters {
+                        let _ = waiter.send(Ok(()));
+                    }
                 }
 
                 if let Some(devices) = latest_devices {
@@ -653,11 +706,21 @@ impl ConfigWriter {
         let _ = self.tx.send(PersistJob::Settings(Box::new(payload)));
     }
 
+    pub async fn save_persisted_sync(&self, payload: PersistedSettings) -> Result<(), String> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.tx
+            .send(PersistJob::SettingsSync(Box::new(payload), tx))
+            .map_err(|_| "Settings writer channel closed".to_string())?;
+        rx.await
+            .map_err(|_| "Settings writer task dropped".to_string())?
+    }
+
     pub fn save_settings(&self, settings: [PlayerSettings; MAX_PLAYERS]) {
         self.save_persisted(PersistedSettings {
             schema_version: SETTINGS_SCHEMA_VERSION,
             players: settings,
             active_profile: default_active_profile(),
+            default_profile: default_active_profile(),
             custom_profiles: Vec::new(),
             desktop: DesktopPreferences::default(),
         });
@@ -894,5 +957,58 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(dir2);
         let _ = std::fs::remove_dir_all(legacy_dir);
+    }
+
+    #[test]
+    fn custom_profile_id_dedup_on_migration() {
+        let dir = temp_dir("profile-id-dedup");
+        let path = settings_path_in(&dir);
+        let default_players = || -> [PlayerSettings; MAX_PLAYERS] {
+            std::array::from_fn(|i| PlayerSettings::default_for_slot(i, false))
+        };
+        let raw = serde_json::json!({
+            "schemaVersion": 2,
+            "activeProfile": "default",
+            "defaultProfile": "default",
+            "players": default_players(),
+            "customProfiles": [
+                {
+                    "id": "pes-2026",
+                    "name": "PES 2026",
+                    "description": "Space variant",
+                    "players": default_players()
+                },
+                {
+                    "id": "pes-2026",
+                    "name": "PES-2026",
+                    "description": "Hyphen variant",
+                    "players": default_players()
+                },
+                {
+                    "id": "",
+                    "name": "Blank ID Profile",
+                    "description": "Empty ID",
+                    "players": default_players()
+                }
+            ]
+        });
+        std::fs::write(&path, serde_json::to_string_pretty(&raw).unwrap()).unwrap();
+
+        let loaded = load_settings_with_migration(&dir, None, true);
+        assert_eq!(loaded.custom_profiles.len(), 3);
+        let ids: std::collections::HashSet<&str> = loaded
+            .custom_profiles
+            .iter()
+            .map(|p| p.id.as_str())
+            .collect();
+        assert_eq!(ids.len(), 3, "custom profile IDs must be deduplicated");
+        assert!(ids.iter().all(|id| !id.is_empty()));
+        assert_eq!(loaded.custom_profiles[0].name, "PES 2026");
+        assert_eq!(loaded.custom_profiles[1].name, "PES-2026");
+        assert_eq!(loaded.custom_profiles[2].name, "Blank ID Profile");
+        assert_eq!(loaded.custom_profiles[0].description, "Space variant");
+        assert_eq!(loaded.custom_profiles[1].description, "Hyphen variant");
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

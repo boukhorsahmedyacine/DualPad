@@ -7,7 +7,18 @@ pub const MAX_CUSTOM_PROFILES: usize = 32;
 pub const MAX_PROFILE_IMPORT_BYTES: usize = 64 * 1024;
 pub const MAX_PROFILE_ID_LEN: usize = 48;
 pub const MAX_PROFILE_NAME_LEN: usize = 64;
+pub const MAX_PROFILE_NAME_BYTES: usize = 256;
 pub const MAX_PROFILE_DESC_LEN: usize = 240;
+pub const MAX_PROFILE_DESC_BYTES: usize = 960;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ImportConflictPolicy {
+    #[default]
+    Reject,
+    KeepBoth,
+    Overwrite,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -38,15 +49,31 @@ impl GameProfile {
             );
         }
         let name = self.name.trim();
-        if name.is_empty() || name.len() > MAX_PROFILE_NAME_LEN {
+        let name_chars = name.chars().count();
+        if name_chars == 0
+            || name_chars > MAX_PROFILE_NAME_LEN
+            || name.len() > MAX_PROFILE_NAME_BYTES
+        {
             return Err(format!(
                 "Profile name must be 1..={MAX_PROFILE_NAME_LEN} characters"
             ));
         }
-        if self.description.len() > MAX_PROFILE_DESC_LEN {
+        if name.chars().any(|c| c.is_control()) {
+            return Err("Profile name may not contain control characters".to_string());
+        }
+        if self.description.chars().count() > MAX_PROFILE_DESC_LEN
+            || self.description.len() > MAX_PROFILE_DESC_BYTES
+        {
             return Err(format!(
                 "Profile description must be at most {MAX_PROFILE_DESC_LEN} characters"
             ));
+        }
+        if self
+            .description
+            .chars()
+            .any(|c| c.is_control() && !c.is_whitespace())
+        {
+            return Err("Profile description may not contain control characters".to_string());
         }
         for (idx, p) in self.players.iter().enumerate() {
             p.validate()
@@ -54,6 +81,13 @@ impl GameProfile {
         }
         Ok(())
     }
+}
+
+/// Generate a globally unique, immutable custom profile identifier independent of the display name.
+pub fn generate_custom_profile_id() -> String {
+    let mut bytes = [0u8; 8];
+    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut bytes);
+    format!("prof-{}", hex::encode(bytes))
 }
 
 pub fn sanitize_profile_id(raw: &str) -> String {
@@ -93,7 +127,6 @@ fn make_player(
 
 pub fn built_in_profiles(vigem_ok: bool) -> Vec<GameProfile> {
     let def_mode = if vigem_ok { "xbox" } else { "keyboard" };
-    let ds4_mode = if vigem_ok { "ds4" } else { "keyboard" };
     vec![
         GameProfile {
             id: "default".into(),
@@ -116,7 +149,7 @@ pub fn built_in_profiles(vigem_ok: bool) -> Vec<GameProfile> {
         GameProfile {
             id: "ds4-4p".into(),
             name: "PlayStation 4 — Four Players".into(),
-            description: "All four ports emulate DualShock 4 HID controllers with distinct Sony product IDs.".into(),
+            description: "All four ports emulate DualShock 4 wired HID controllers via ViGEmBus (Sony VID 0x054C; PID 0x05C4 on P1/P3 and 0x09CC on P2/P4 — two supported PIDs, not four unique PIDs).".into(),
             built_in: true,
             players: std::array::from_fn(|i| {
                 make_player(i + 1, "ds4", "ps", 0.12, 80, KeyMap::default_for_slot(i + 1))
@@ -140,10 +173,10 @@ pub fn built_in_profiles(vigem_ok: bool) -> Vec<GameProfile> {
             description: "Mixed Xbox/DS4 controllers with classic FIFA keyboard preset on Player 1.".into(),
             built_in: true,
             players: [
-                make_player(1, def_mode, "xbox", 0.12, 75, KeyMap::fifa_preset()),
-                make_player(2, ds4_mode, "ps", 0.12, 75, KeyMap::player2_default()),
-                make_player(3, def_mode, "xbox", 0.12, 75, KeyMap::player3_default()),
-                make_player(4, ds4_mode, "ps", 0.12, 75, KeyMap::player4_default()),
+                make_player(1, "xbox", "xbox", 0.12, 75, KeyMap::fifa_preset()),
+                make_player(2, "ds4", "ps", 0.12, 75, KeyMap::player2_default()),
+                make_player(3, "xbox", "xbox", 0.12, 75, KeyMap::player3_default()),
+                make_player(4, "ds4", "ps", 0.12, 75, KeyMap::player4_default()),
             ],
         },
         GameProfile {
@@ -152,10 +185,10 @@ pub fn built_in_profiles(vigem_ok: bool) -> Vec<GameProfile> {
             description: "Lower stick deadzone and early trigger activation tuned for racing games.".into(),
             built_in: true,
             players: [
-                make_player(1, def_mode, "xbox", 0.08, 60, KeyMap::blur_preset()),
-                make_player(2, ds4_mode, "ps", 0.08, 60, KeyMap::player2_default()),
-                make_player(3, def_mode, "xbox", 0.08, 60, KeyMap::player3_default()),
-                make_player(4, ds4_mode, "ps", 0.08, 60, KeyMap::player4_default()),
+                make_player(1, "xbox", "xbox", 0.08, 60, KeyMap::blur_preset()),
+                make_player(2, "ds4", "ps", 0.08, 60, KeyMap::player2_default()),
+                make_player(3, "xbox", "xbox", 0.08, 60, KeyMap::player3_default()),
+                make_player(4, "ds4", "ps", 0.08, 60, KeyMap::player4_default()),
             ],
         },
         GameProfile {
@@ -164,10 +197,10 @@ pub fn built_in_profiles(vigem_ok: bool) -> Vec<GameProfile> {
             description: "Crisp low-threshold fighting layout with dedicated arcade presets on P1 and P2.".into(),
             built_in: true,
             players: [
-                make_player(1, def_mode, "ps", 0.10, 50, KeyMap::fighting_preset(1)),
-                make_player(2, ds4_mode, "ps", 0.10, 50, KeyMap::fighting_preset(2)),
-                make_player(3, def_mode, "ps", 0.10, 50, KeyMap::player3_default()),
-                make_player(4, ds4_mode, "ps", 0.10, 50, KeyMap::player4_default()),
+                make_player(1, "xbox", "ps", 0.10, 50, KeyMap::fighting_preset(1)),
+                make_player(2, "ds4", "ps", 0.10, 50, KeyMap::fighting_preset(2)),
+                make_player(3, "xbox", "ps", 0.10, 50, KeyMap::player3_default()),
+                make_player(4, "ds4", "ps", 0.10, 50, KeyMap::player4_default()),
             ],
         },
         GameProfile {
@@ -185,8 +218,8 @@ pub fn built_in_profiles(vigem_ok: bool) -> Vec<GameProfile> {
             description: "P1 Xbox 360, P2 DualShock 4, P3 Keyboard, P4 Keyboard.".into(),
             built_in: true,
             players: [
-                make_player(1, def_mode, "xbox", 0.12, 80, KeyMap::player1_default()),
-                make_player(2, ds4_mode, "ps", 0.12, 80, KeyMap::player2_default()),
+                make_player(1, "xbox", "xbox", 0.12, 80, KeyMap::player1_default()),
+                make_player(2, "ds4", "ps", 0.12, 80, KeyMap::player2_default()),
                 make_player(3, "keyboard", "xbox", 0.14, 80, KeyMap::player3_default()),
                 make_player(4, "keyboard", "xbox", 0.14, 80, KeyMap::player4_default()),
             ],
@@ -233,14 +266,13 @@ pub fn parse_import_profile(raw: &str) -> Result<GameProfile, String> {
     }
     let mut p: GameProfile = serde_json::from_str(raw).map_err(|e| format!("Invalid JSON: {e}"))?;
     p.built_in = false;
-    if p.id.trim().is_empty() || is_built_in_id(&p.id) {
-        let slug = sanitize_profile_id(&p.name);
-        p.id = if slug.is_empty() || is_built_in_id(&slug) {
-            format!("custom-{}", slug)
-        } else {
-            slug
-        };
+    let trimmed_id = p.id.trim();
+    if trimmed_id.is_empty() || is_built_in_id(trimmed_id) {
+        p.id = generate_custom_profile_id();
+    } else {
+        p.id = trimmed_id.to_string();
     }
+    p.name = p.name.trim().to_string();
     p.validate()?;
     Ok(p)
 }

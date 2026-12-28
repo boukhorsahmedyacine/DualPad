@@ -147,6 +147,14 @@ impl DiagnosticsLog {
         g.iter().skip(start).cloned().collect()
     }
 
+    pub fn len(&self) -> usize {
+        self.entries.lock().unwrap().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     pub fn clear(&self) {
         self.entries.lock().unwrap().clear();
     }

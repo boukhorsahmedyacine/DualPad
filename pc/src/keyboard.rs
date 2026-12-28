@@ -619,6 +619,106 @@ impl KeyboardBackend for NoopKeyboardBackend {
     }
 }
 
+pub const MAX_OBSERVED_KEY_EVENTS: usize = 64;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObservedKeyEvent {
+    pub vk: u16,
+    pub scan_override: Option<u16>,
+    pub extended: bool,
+    pub key_up: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObservableKeyboardSnapshot {
+    pub events_sent_total: u64,
+    pub key_down_count: u64,
+    pub key_up_count: u64,
+    pub os_held_keys: Vec<ObservedKeyEvent>,
+    pub recent_events: Vec<ObservedKeyEvent>,
+}
+
+#[derive(Default)]
+pub struct ObservableKeyboardState {
+    events_sent_total: u64,
+    key_down_count: u64,
+    key_up_count: u64,
+    os_held: std::collections::HashSet<KeyBinding>,
+    recent: std::collections::VecDeque<ObservedKeyEvent>,
+}
+
+/// Test-only observable keyboard backend recording actual OS-level key-down/key-up injections
+/// inside a bounded ring buffer. Never used by the production `dualpad-pc` binary.
+pub struct ObservableKeyboardBackend {
+    state: std::sync::Arc<std::sync::Mutex<ObservableKeyboardState>>,
+}
+
+impl ObservableKeyboardBackend {
+    pub fn new() -> (
+        std::sync::Arc<std::sync::Mutex<ObservableKeyboardState>>,
+        Self,
+    ) {
+        let state = std::sync::Arc::new(std::sync::Mutex::new(ObservableKeyboardState::default()));
+        (state.clone(), Self { state })
+    }
+
+    pub fn snapshot(
+        state: &std::sync::Mutex<ObservableKeyboardState>,
+    ) -> ObservableKeyboardSnapshot {
+        let g = state.lock().unwrap();
+        let mut os_held_keys: Vec<ObservedKeyEvent> = g
+            .os_held
+            .iter()
+            .map(|b| ObservedKeyEvent {
+                vk: b.vk,
+                scan_override: b.scan_override,
+                extended: b.extended,
+                key_up: false,
+            })
+            .collect();
+        os_held_keys.sort_by_key(|k| (k.vk, k.extended, k.scan_override));
+        ObservableKeyboardSnapshot {
+            events_sent_total: g.events_sent_total,
+            key_down_count: g.key_down_count,
+            key_up_count: g.key_up_count,
+            os_held_keys,
+            recent_events: g.recent.iter().cloned().collect(),
+        }
+    }
+
+    pub fn reset_recent(state: &std::sync::Mutex<ObservableKeyboardState>) {
+        state.lock().unwrap().recent.clear();
+    }
+}
+
+impl KeyboardBackend for ObservableKeyboardBackend {
+    fn send_events(&self, events: &[KeyEvent]) -> Result<usize, String> {
+        let mut g = self.state.lock().unwrap();
+        for ev in events {
+            g.events_sent_total = g.events_sent_total.saturating_add(1);
+            if ev.key_up {
+                g.key_up_count = g.key_up_count.saturating_add(1);
+                g.os_held.remove(&ev.binding);
+            } else {
+                g.key_down_count = g.key_down_count.saturating_add(1);
+                g.os_held.insert(ev.binding);
+            }
+            if g.recent.len() >= MAX_OBSERVED_KEY_EVENTS {
+                g.recent.pop_front();
+            }
+            g.recent.push_back(ObservedKeyEvent {
+                vk: ev.binding.vk,
+                scan_override: ev.binding.scan_override,
+                extended: ev.binding.extended,
+                key_up: ev.key_up,
+            });
+        }
+        Ok(events.len())
+    }
+}
+
 /// Shared host keyboard state coordinating all 4 players via reference counting.
 /// Includes right-stick and trigger hysteresis so analog noise does not chatter keys.
 pub struct SharedKeyboardState {
