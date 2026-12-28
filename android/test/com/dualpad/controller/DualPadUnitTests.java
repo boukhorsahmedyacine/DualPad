@@ -643,4 +643,131 @@ public class DualPadUnitTests {
         assertNotNull(drainPriorityOfType(client, ProtocolV11.MSG_PAIR_REQ));
         client.stop();
     }
+
+    @Test
+    public void lostDisconnectNoticeAutoReconnectRejectedWithSignedManualDisconnectUntilUserReconnect() throws Exception {
+        FakeClock clock = new FakeClock();
+        RecordingListener listener = new RecordingListener();
+        byte[] inviteKey = new byte[32];
+        byte[] devKey = new byte[32];
+        byte[] sessKey1 = new byte[32];
+        byte[] sessKey2 = new byte[32];
+        Arrays.fill(inviteKey, (byte) 0x21);
+        Arrays.fill(devKey, (byte) 0x22);
+        Arrays.fill(sessKey1, (byte) 0x23);
+        Arrays.fill(sessKey2, (byte) 0x24);
+
+        ProtocolV11.ConnectionConfig qrCfg = new ProtocolV11.ConnectionConfig(
+                ProtocolV11.PAIR_MODE_QR, "192.168.1.10", 3460, 1, 55L, inviteKey, null);
+        UdpGamepadClient client = new UdpGamepadClient(qrCfg, ProtocolV11.STYLE_XBOX, new byte[16], "Pixel", null, listener, clock);
+        client.startForTestNoThreads();
+        byte[] ack1 = makePairAck(ProtocolV11.STATUS_OK, 1, ProtocolV11.STYLE_XBOX, 1,
+                3001L, new byte[16], client.getActiveClientNonceForTest(), inviteKey, sessKey1, devKey);
+        client.handleIncomingForTest(ack1, ack1.length);
+        assertEquals(UdpGamepadClient.ConnState.CONNECTED, client.getConnState());
+        while (client.pollScheduledForTest(0) != null) {}
+
+        // Both DISCONNECT_NOTICE packets are lost; client hits SESSION_STALE_NS and starts automatic reconnect (flags = 0).
+        clock.advanceMs(8001);
+        client.tickMaintenanceForTest();
+        assertEquals(UdpGamepadClient.ConnState.RECONNECTING, client.getConnState());
+        clock.advanceMs(1000);
+        client.tickMaintenanceForTest();
+        byte[] autoReq = drainPriorityOfType(client, ProtocolV11.MSG_PAIR_REQ);
+        assertNotNull(autoReq);
+        assertEquals(ProtocolV11.PAIR_MODE_RECONNECT, autoReq[4] & 0xFF);
+        assertEquals(0, autoReq[7] & ProtocolV11.PAIR_FLAG_USER_INITIATED);
+        while (client.pollScheduledForTest(0) != null) {}
+
+        // Unsigned/forged STATUS_ERR_MANUAL_DISCONNECT MUST be ignored.
+        byte[] forged = makePairAck(ProtocolV11.STATUS_ERR_MANUAL_DISCONNECT, 0, ProtocolV11.STYLE_UNCHANGED, 0,
+                0L, new byte[16], client.getActiveClientNonceForTest(), devKey, sessKey1, null);
+        forged[ProtocolV11.PAIR_ACK_LEN - 1] ^= (byte) 0xFF;
+        client.handleIncomingForTest(forged, forged.length);
+        assertEquals(UdpGamepadClient.ConnState.RECONNECTING, client.getConnState());
+
+        // HMAC-signed STATUS_ERR_MANUAL_DISCONNECT transitions to MANUALLY_DISCONNECTED while keeping deviceKey.
+        byte[] signedReject = makePairAck(ProtocolV11.STATUS_ERR_MANUAL_DISCONNECT, 0, ProtocolV11.STYLE_UNCHANGED, 0,
+                0L, new byte[16], client.getActiveClientNonceForTest(), devKey, sessKey1, null);
+        client.handleIncomingForTest(signedReject, signedReject.length);
+        assertEquals(UdpGamepadClient.ConnState.MANUALLY_DISCONNECTED, client.getConnState());
+        assertNotNull(client.getDeviceKeyForTest());
+        assertEquals(0, listener.forgottenCount);
+
+        // Advancing clock 20 seconds emits ZERO automatic retries.
+        for (int i = 0; i < 10; i++) {
+            clock.advanceMs(2000);
+            client.tickMaintenanceForTest();
+            assertNull(client.pollScheduledForTest(0));
+        }
+
+        // Explicit manualReconnect() sets PAIR_FLAG_USER_INITIATED and establishes fresh session.
+        client.manualReconnect();
+        byte[] userReq = drainPriorityOfType(client, ProtocolV11.MSG_PAIR_REQ);
+        assertNotNull(userReq);
+        assertEquals(ProtocolV11.PAIR_FLAG_USER_INITIATED, userReq[7] & ProtocolV11.PAIR_FLAG_USER_INITIATED);
+        byte[] ack2 = makePairAck(ProtocolV11.STATUS_OK, 1, ProtocolV11.STYLE_XBOX, 0,
+                3002L, new byte[16], client.getActiveClientNonceForTest(), devKey, sessKey2, null);
+        client.handleIncomingForTest(ack2, ack2.length);
+        assertEquals(UdpGamepadClient.ConnState.CONNECTED, client.getConnState());
+        assertEquals(3002L, client.getSessionIdForTest());
+        client.stop();
+
+        // MainActivity "RECONNECT" launch (PAIR_MODE_RECONNECT) also sets PAIR_FLAG_USER_INITIATED.
+        ProtocolV11.ConnectionConfig recCfg = ProtocolV11.ConnectionConfig.forReconnect("192.168.1.10", "3460", 0);
+        UdpGamepadClient recClient = new UdpGamepadClient(recCfg, ProtocolV11.STYLE_PS, new byte[16], "Pixel", devKey, listener, clock);
+        recClient.startForTestNoThreads();
+        byte[] launchReq = drainPriorityOfType(recClient, ProtocolV11.MSG_PAIR_REQ);
+        assertNotNull(launchReq);
+        assertEquals(ProtocolV11.PAIR_FLAG_USER_INITIATED, launchReq[7] & ProtocolV11.PAIR_FLAG_USER_INITIATED);
+        recClient.stop();
+    }
+
+    @Test
+    public void rumbleLogicSustains15SecondsWithoutWaveformRestartsHandlesChangeStopAndTimeout() {
+        FakeClock clock = new FakeClock();
+        RumbleLogic rumble = new RumbleLogic(clock);
+
+        // Initial vibration starts waveform once.
+        assertEquals(RumbleLogic.Action.START_OR_UPDATE, rumble.onMotors(200, 100));
+        assertTrue(rumble.isActive());
+        assertEquals(200, rumble.getCurrentAmplitude());
+        assertEquals(1, rumble.getWaveformStartCount());
+
+        // 15 seconds of constant refreshes every 1500 ms extend safety deadline with ZERO waveform restarts.
+        for (int i = 0; i < 10; i++) {
+            clock.advanceMs(1500);
+            assertEquals(RumbleLogic.Action.NOOP, rumble.checkTimeout());
+            assertEquals(RumbleLogic.Action.REFRESH_TIMEOUT_ONLY, rumble.onMotors(200, 100));
+            assertTrue(rumble.isActive());
+        }
+        assertEquals(1, rumble.getWaveformStartCount());
+        assertEquals(10, rumble.getRefreshCount());
+
+        // One lost refresh (3000 ms gap < 4000 ms safety cutoff) keeps vibrating.
+        clock.advanceMs(2999);
+        assertEquals(RumbleLogic.Action.NOOP, rumble.checkTimeout());
+        clock.advanceMs(1);
+        assertEquals(RumbleLogic.Action.REFRESH_TIMEOUT_ONLY, rumble.onMotors(200, 100));
+        assertEquals(1, rumble.getWaveformStartCount());
+
+        // Changing motor intensity restarts waveform with updated amplitude.
+        clock.advanceMs(500);
+        assertEquals(RumbleLogic.Action.START_OR_UPDATE, rumble.onMotors(100, 250));
+        assertEquals(250, rumble.getCurrentAmplitude());
+        assertEquals(2, rumble.getWaveformStartCount());
+
+        // Explicit stop cancels immediately; duplicate stop is NOOP.
+        assertEquals(RumbleLogic.Action.STOP, rumble.onMotors(0, 0));
+        assertFalse(rumble.isActive());
+        assertEquals(RumbleLogic.Action.NOOP, rumble.onMotors(0, 0));
+
+        // Sustained loss exceeding 4000 ms trips safety cutoff.
+        assertEquals(RumbleLogic.Action.START_OR_UPDATE, rumble.onMotors(150, 0));
+        clock.advanceMs(3999);
+        assertEquals(RumbleLogic.Action.NOOP, rumble.checkTimeout());
+        clock.advanceMs(1);
+        assertEquals(RumbleLogic.Action.STOP, rumble.checkTimeout());
+        assertFalse(rumble.isActive());
+    }
 }

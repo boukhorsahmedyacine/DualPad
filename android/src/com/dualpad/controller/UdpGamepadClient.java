@@ -79,6 +79,7 @@ public class UdpGamepadClient {
     private byte[] activePairAuthKey = null;
     private byte[] activeClientNonce = null;
     private int activePairMode = ProtocolV11.PAIR_MODE_QR;
+    private boolean reconnectUserInitiated = false;
     private int assignedSlot = 0;
 
     private boolean hasLastServerRx = false;
@@ -179,6 +180,7 @@ public class UdpGamepadClient {
             manuallyDisconnected.set(false);
             deviceForgotten = false;
             hasPairedOnce = false;
+            reconnectUserInitiated = false;
             clearSessionLocked();
             clearActivePairingLocked();
             nextState = ConnState.PAIRING;
@@ -205,6 +207,7 @@ public class UdpGamepadClient {
             manuallyDisconnected.set(false);
             deviceForgotten = false;
             hasPairedOnce = false;
+            reconnectUserInitiated = false;
             clearSessionLocked();
             clearActivePairingLocked();
             if (initialConfig.pairMode == ProtocolV11.PAIR_MODE_RECONNECT) {
@@ -215,6 +218,7 @@ public class UdpGamepadClient {
                     msgOut = "Pairing credentials missing — scan a fresh QR code";
                 } else {
                     connState = ConnState.RECONNECTING;
+                    reconnectUserInitiated = true;
                     lastReconnectAttemptNs = clock.nanoTime();
                     hasLastReconnectAttempt = true;
                     reconnectBackoffNs = INITIAL_RECONNECT_BACKOFF_NS;
@@ -254,6 +258,7 @@ public class UdpGamepadClient {
                     if (initialConfig.pairMode == ProtocolV11.PAIR_MODE_RECONNECT) {
                         if (deviceKey != null && deviceKey.length == 32) {
                             connState = ConnState.RECONNECTING;
+                            reconnectUserInitiated = true;
                             reconnectBackoffNs = INITIAL_RECONNECT_BACKOFF_NS;
                             lastReconnectAttemptNs = clock.nanoTime();
                             hasLastReconnectAttempt = true;
@@ -267,6 +272,7 @@ public class UdpGamepadClient {
                             initErrMsg = "Pairing credentials missing — scan a fresh QR code";
                         }
                     } else {
+                        reconnectUserInitiated = false;
                         initErrState = initiatePairingLocked(initialConfig.pairMode, initialConfig.secretKey);
                         if (initErrState != null) {
                             initErrMsg = "Pairing credentials missing — scan a fresh QR code";
@@ -467,9 +473,11 @@ public class UdpGamepadClient {
         activeClientNonce = nonce;
         pairStartedNs = clock.nanoTime();
         hasPairStarted = true;
+        int pairFlags = (mode == ProtocolV11.PAIR_MODE_RECONNECT && reconnectUserInitiated)
+                ? ProtocolV11.PAIR_FLAG_USER_INITIATED : 0;
         long invId = (mode == ProtocolV11.PAIR_MODE_QR) ? initialConfig.inviteId : 0L;
         byte[] req = ProtocolV11.encodePairReq(
-                mode, initialConfig.prefSlot, initialStyle, invId,
+                mode, initialConfig.prefSlot, initialStyle, pairFlags, invId,
                 deviceId, nonce, deviceName, key
         );
         scheduler.enqueuePriorityPacket(req);
@@ -503,6 +511,7 @@ public class UdpGamepadClient {
         int styleOut = -1;
         byte[] issuedDevKey = null;
         boolean forgottenOut = false;
+        boolean stopRumbleOut = false;
 
         synchronized (stateLock) {
             if (!running.get() || paused.get()) return;
@@ -533,6 +542,7 @@ public class UdpGamepadClient {
                 }
                 clearActivePairingLocked();
                 hasPairedOnce = true;
+                reconnectUserInitiated = false;
                 sessionGeneration++;
                 sessionId = ack.sessionId;
                 sessionKey = sKey;
@@ -569,15 +579,26 @@ public class UdpGamepadClient {
             } else {
                 int usedMode = activePairMode;
                 clearActivePairingLocked();
+                reconnectUserInitiated = false;
                 if (usedMode == ProtocolV11.PAIR_MODE_RECONNECT
                         && ack.status == ProtocolV11.STATUS_ERR_UNAUTHORIZED) {
                     deviceKey = null;
                     deviceForgotten = true;
                     manuallyDisconnected.set(true);
+                    scheduler.clearGameplay();
                     connState = ConnState.AUTH_FAILED;
                     notifyStateVal = ConnState.AUTH_FAILED;
                     notifyMsg = "Device removed on PC — pair again";
                     forgottenOut = true;
+                    stopRumbleOut = true;
+                } else if (usedMode == ProtocolV11.PAIR_MODE_RECONNECT
+                        && ack.status == ProtocolV11.STATUS_ERR_MANUAL_DISCONNECT) {
+                    manuallyDisconnected.set(true);
+                    scheduler.clearGameplay();
+                    connState = ConnState.MANUALLY_DISCONNECTED;
+                    notifyStateVal = ConnState.MANUALLY_DISCONNECTED;
+                    notifyMsg = "Disconnected by PC — tap to reconnect";
+                    stopRumbleOut = true;
                 } else {
                     ConnState mapped = mapPairErrorState(ack.status);
                     connState = mapped;
@@ -588,6 +609,9 @@ public class UdpGamepadClient {
         }
 
         if (listener != null) {
+            if (stopRumbleOut) {
+                listener.onRumble(0, 0);
+            }
             if (issuedDevKey != null) {
                 listener.onDeviceKeyIssued(initialConfig.host, initialConfig.port, issuedDevKey);
             }
@@ -687,6 +711,7 @@ public class UdpGamepadClient {
             sessionGeneration++;
             clearSessionLocked();
             clearActivePairingLocked();
+            reconnectUserInitiated = false;
             scheduler.clearGameplay();
 
             if (dn.reason == ProtocolV11.NOTICE_MANUAL_DISCONNECT) {
@@ -726,6 +751,9 @@ public class UdpGamepadClient {
     }
 
     private static ConnState mapPairErrorState(int status) {
+        if (status == ProtocolV11.STATUS_ERR_MANUAL_DISCONNECT) {
+            return ConnState.MANUALLY_DISCONNECTED;
+        }
         if (status == ProtocolV11.STATUS_ERR_SLOT_OCCUPIED || status == ProtocolV11.STATUS_ERR_SLOTS_FULL) {
             return ConnState.SLOT_OCCUPIED;
         }
@@ -736,6 +764,9 @@ public class UdpGamepadClient {
     }
 
     private static String mapPairErrorMessage(int status) {
+        if (status == ProtocolV11.STATUS_ERR_MANUAL_DISCONNECT) {
+            return "Disconnected by PC — tap to reconnect";
+        }
         if (status == ProtocolV11.STATUS_ERR_SLOT_OCCUPIED) {
             return "Requested player slot is already occupied";
         }
@@ -760,10 +791,12 @@ public class UdpGamepadClient {
             sessionGeneration++;
             clearSessionLocked();
             clearActivePairingLocked();
+            reconnectUserInitiated = false;
             scheduler.clearGameplay();
             if (deviceKey != null) {
                 hasLastReconnectAttempt = true;
                 lastReconnectAttemptNs = clock.nanoTime();
+                reconnectBackoffNs = INITIAL_RECONNECT_BACKOFF_NS;
                 nextState = ConnState.RECONNECTING;
             } else {
                 nextState = ConnState.DISCONNECTED;
@@ -835,6 +868,7 @@ public class UdpGamepadClient {
             }
 
             sessionGeneration++;
+            reconnectUserInitiated = false;
             clearSessionLocked();
             clearActivePairingLocked();
 
@@ -861,6 +895,7 @@ public class UdpGamepadClient {
             if (!running.get()) return;
             if (!paused.get() && connState != ConnState.PAUSED) return;
             paused.set(false);
+            reconnectUserInitiated = false;
 
             if (deviceForgotten || connState == ConnState.AUTH_FAILED) {
                 connState = ConnState.AUTH_FAILED;
@@ -915,6 +950,7 @@ public class UdpGamepadClient {
             if (!running.get() || deviceKey == null || deviceForgotten) return;
             manuallyDisconnected.set(false);
             paused.set(false);
+            reconnectUserInitiated = true;
             scheduler.clearGameplay();
             reconnectBackoffNs = INITIAL_RECONNECT_BACKOFF_NS;
             lastReconnectAttemptNs = clock.nanoTime();
@@ -959,6 +995,7 @@ public class UdpGamepadClient {
             sKey = sessionKey;
             sid = sessionId;
             sessionGeneration++;
+            reconnectUserInitiated = false;
             clearSessionLocked();
             clearActivePairingLocked();
             scheduler.clearGameplay();

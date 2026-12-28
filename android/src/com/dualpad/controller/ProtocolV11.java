@@ -50,6 +50,8 @@ public final class ProtocolV11 {
     public static final int PAIR_MODE_MANUAL = 1;
     public static final int PAIR_MODE_RECONNECT = 2;
 
+    public static final int PAIR_FLAG_USER_INITIATED = 0x01;
+
     public static final int STYLE_PS = 0;
     public static final int STYLE_XBOX = 1;
     public static final int STYLE_UNCHANGED = 0xFF;
@@ -80,6 +82,7 @@ public final class ProtocolV11 {
     public static final int STATUS_ERR_UNAUTHORIZED = 5;
     public static final int STATUS_ERR_RATE_LIMITED = 6;
     public static final int STATUS_ERR_VERSION_MISMATCH = 7;
+    public static final int STATUS_ERR_MANUAL_DISCONNECT = 8;
 
     private ProtocolV11() {}
 
@@ -179,13 +182,27 @@ public final class ProtocolV11 {
             String deviceName,
             byte[] authKey
     ) {
+        return encodePairReq(pairMode, prefSlot, initialStyle, 0, inviteId, deviceId, clientNonce, deviceName, authKey);
+    }
+
+    public static byte[] encodePairReq(
+            int pairMode,
+            int prefSlot,
+            int initialStyle,
+            int flags,
+            long inviteId,
+            byte[] deviceId,
+            byte[] clientNonce,
+            String deviceName,
+            byte[] authKey
+    ) {
         byte[] buf = new byte[PAIR_REQ_LEN];
         ByteBuffer bb = ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN);
         writeHeader(bb, MSG_PAIR_REQ);
         bb.put((byte) (pairMode & 0xFF));
         bb.put((byte) Math.max(0, Math.min(2, prefSlot)));
         bb.put((byte) (initialStyle == STYLE_XBOX ? STYLE_XBOX : STYLE_PS));
-        bb.put((byte) 0);
+        bb.put((byte) (flags & 0xFF));
         bb.putLong(inviteId);
         bb.put(deviceId, 0, 16);
         bb.put(clientNonce, 0, 16);
@@ -254,8 +271,10 @@ public final class ProtocolV11 {
         if (!nonceOk) {
             return null;
         }
-        // Security rule: OK and PENDING_APPROVAL MUST also verify the MAC.
-        if ((status == STATUS_OK || status == STATUS_PENDING_APPROVAL) && !macOk) {
+        // Security rule: OK, PENDING_APPROVAL, and ERR_MANUAL_DISCONNECT MUST verify the MAC.
+        if ((status == STATUS_OK
+                || status == STATUS_PENDING_APPROVAL
+                || status == STATUS_ERR_MANUAL_DISCONNECT) && !macOk) {
             return null;
         }
         return new PairAck(status, assignedSlot, effectiveStyle, flags, sessionId,

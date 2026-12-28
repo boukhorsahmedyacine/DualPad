@@ -36,6 +36,8 @@ pub const PAIR_MODE_QR: u8 = 0;
 pub const PAIR_MODE_MANUAL: u8 = 1;
 pub const PAIR_MODE_RECONNECT: u8 = 2;
 
+pub const PAIR_FLAG_USER_INITIATED: u8 = 0x01;
+
 pub const STYLE_PS: u8 = 0;
 pub const STYLE_XBOX: u8 = 1;
 pub const STYLE_UNCHANGED: u8 = 0xFF;
@@ -69,6 +71,7 @@ pub enum PairStatus {
     ErrUnauthorized = 5,
     ErrRateLimited = 6,
     ErrVersionMismatch = 7,
+    ErrManualDisconnect = 8,
 }
 
 impl PairStatus {
@@ -82,6 +85,7 @@ impl PairStatus {
             5 => Some(Self::ErrUnauthorized),
             6 => Some(Self::ErrRateLimited),
             7 => Some(Self::ErrVersionMismatch),
+            8 => Some(Self::ErrManualDisconnect),
             _ => None,
         }
     }

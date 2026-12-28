@@ -134,6 +134,7 @@ public class GamepadView extends View {
     private final SharedPreferences layoutPrefs;
     private final MultiTouchState touchState = new MultiTouchState();
     private final MotionSteerLogic motionSteer = new MotionSteerLogic();
+    private final RumbleLogic rumbleLogic = new RumbleLogic();
     private final List<Control> controls = new ArrayList<>();
     private final List<Control> editButtons = new ArrayList<>();
     private final Stick leftStick = new Stick();
@@ -272,35 +273,55 @@ public class GamepadView extends View {
     }
 
     public void updateGameRumble(int largeMotor, int smallMotor) {
-        int strength = Math.max(largeMotor, smallMotor);
-        uiHandler.removeCallbacks(rumbleTimeoutTask);
-        if (strength <= 5) {
-            stopGameRumble();
+        RumbleLogic.Action action = rumbleLogic.onMotors(largeMotor, smallMotor);
+        if (action == RumbleLogic.Action.NOOP) {
             return;
         }
-        if (vibrator == null || !vibrator.hasVibrator()) return;
+        if (action == RumbleLogic.Action.STOP) {
+            uiHandler.removeCallbacks(rumbleTimeoutTask);
+            gameRumbleActive = false;
+            try {
+                if (vibrator != null) vibrator.cancel();
+            } catch (Exception ignored) {
+            }
+            return;
+        }
+        if (vibrator == null || !vibrator.hasVibrator()) {
+            rumbleLogic.stop();
+            gameRumbleActive = false;
+            return;
+        }
+        if (action == RumbleLogic.Action.REFRESH_TIMEOUT_ONLY) {
+            uiHandler.removeCallbacks(rumbleTimeoutTask);
+            uiHandler.postDelayed(rumbleTimeoutTask, RumbleLogic.SAFETY_TIMEOUT_MS);
+            return;
+        }
+        uiHandler.removeCallbacks(rumbleTimeoutTask);
         gameRumbleActive = true;
         try {
+            int amp = rumbleLogic.getCurrentAmplitude();
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                int amp = Math.max(1, Math.min(255, strength));
                 long[] timings = new long[]{0, 200, 10};
                 int[] amps = new int[]{0, amp, amp};
                 vibrator.vibrate(VibrationEffect.createWaveform(timings, amps, 1));
             } else {
                 vibrator.vibrate(new long[]{0, 250}, 0);
             }
-            uiHandler.postDelayed(rumbleTimeoutTask, RUMBLE_SAFETY_TIMEOUT_MS);
+            uiHandler.postDelayed(rumbleTimeoutTask, RumbleLogic.SAFETY_TIMEOUT_MS);
         } catch (Exception ignored) {
+            rumbleLogic.stop();
             gameRumbleActive = false;
         }
     }
 
     public void stopGameRumble() {
         uiHandler.removeCallbacks(rumbleTimeoutTask);
-        if (gameRumbleActive || vibrator != null) {
-            gameRumbleActive = false;
+        RumbleLogic.Action action = rumbleLogic.stop();
+        boolean wasActive = gameRumbleActive;
+        gameRumbleActive = false;
+        if ((action == RumbleLogic.Action.STOP || wasActive) && vibrator != null) {
             try {
-                if (vibrator != null) vibrator.cancel();
+                vibrator.cancel();
             } catch (Exception ignored) {
             }
         }

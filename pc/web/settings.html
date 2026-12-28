@@ -716,7 +716,7 @@
         meta.appendChild(el('strong', null, dev.deviceName || 'Android Phone'));
         const statusTxt = dev.connected
           ? `Connected as Player ${dev.activeSlot} · Style: ${dev.style === 'xbox' ? 'Xbox' : 'PS'}`
-          : `Offline · Last slot: P${dev.lastSlot} · Style: ${dev.style === 'xbox' ? 'Xbox' : 'PS'}`;
+          : `${dev.manuallyDisconnected ? 'Manually disconnected' : 'Offline'} · Last slot: P${dev.lastSlot} · Style: ${dev.style === 'xbox' ? 'Xbox' : 'PS'}`;
         meta.appendChild(el('div', { className: 'muted small' }, statusTxt));
         row.appendChild(meta);
         const actions = el('div', { style: 'display:flex;gap:6px' });

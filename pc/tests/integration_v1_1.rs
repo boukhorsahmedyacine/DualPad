@@ -1080,3 +1080,852 @@ async fn delayed_vigem_swap_and_disconnect_never_leak_stale_reports() {
     state.shutdown().await;
     let _ = std::fs::remove_dir_all(dir);
 }
+
+async fn pair_qr_at(
+    state: &AppState,
+    dev_id: [u8; 16],
+    pref_slot: u8,
+    style: u8,
+    client_sock: &UdpSocket,
+    now: Instant,
+) -> (u64, [u8; 32], u8, [u8; 32]) {
+    let inv = state.create_qr_invite(pref_slot);
+    let k_b64 = inv
+        .qr_uri
+        .split("&k=")
+        .nth(1)
+        .unwrap()
+        .split('&')
+        .next()
+        .unwrap();
+    let secret: [u8; 32] = URL_SAFE_NO_PAD.decode(k_b64).unwrap().try_into().unwrap();
+    let inv_id = u64::from_str_radix(&inv.invite_id, 16).unwrap();
+    let c_nonce = [dev_id[0].wrapping_add(11); 16];
+    let req = encode_pair_req(
+        &PairReq {
+            pair_mode: PAIR_MODE_QR,
+            pref_slot,
+            initial_style: style,
+            flags: 0,
+            invite_id: inv_id,
+            device_id: dev_id,
+            client_nonce: c_nonce,
+            device_name: format!("Phone{}", dev_id[0]),
+        },
+        &secret,
+    );
+    state
+        .handle_udp_packet_at(&req, client_sock.local_addr().unwrap(), now)
+        .await;
+    let mut buf = [0u8; 256];
+    let (len, _) = tokio::time::timeout(Duration::from_secs(2), client_sock.recv_from(&mut buf))
+        .await
+        .expect("expected PAIR_ACK")
+        .unwrap();
+    let ack = decode_pair_ack(&buf[..len], &secret).unwrap();
+    assert_eq!(ack.status, PairStatus::Ok);
+    let s_key = unwrap_key(
+        b"dualpad-v1.1-wrap-sess:",
+        &secret,
+        &c_nonce,
+        &ack.server_nonce,
+        &ack.wrapped_session_key,
+    );
+    let d_key = unwrap_key(
+        b"dualpad-v1.1-wrap-dev:",
+        &secret,
+        &c_nonce,
+        &ack.server_nonce,
+        &ack.wrapped_device_key,
+    );
+    (ack.session_id, s_key, ack.assigned_slot, d_key)
+}
+
+async fn send_reconnect_expect(
+    state: &AppState,
+    dev_id: [u8; 16],
+    dev_key: &[u8; 32],
+    flags: u8,
+    nonce_byte: u8,
+    client_sock: &UdpSocket,
+    now: Instant,
+) -> dualpad_pc::protocol::PairAck {
+    let req = encode_pair_req(
+        &PairReq {
+            pair_mode: PAIR_MODE_RECONNECT,
+            pref_slot: 0,
+            initial_style: STYLE_XBOX,
+            flags,
+            invite_id: 0,
+            device_id: dev_id,
+            client_nonce: [nonce_byte; 16],
+            device_name: format!("Phone{}", dev_id[0]),
+        },
+        dev_key,
+    );
+    state
+        .handle_udp_packet_at(&req, client_sock.local_addr().unwrap(), now)
+        .await;
+    let mut buf = [0u8; 256];
+    let (len, _) = tokio::time::timeout(Duration::from_secs(2), client_sock.recv_from(&mut buf))
+        .await
+        .expect("expected reconnect PAIR_ACK")
+        .unwrap();
+    // Must verify HMAC signature against dev_key (including ErrManualDisconnect!).
+    decode_pair_ack(&buf[..len], dev_key).expect("reconnect ACK must carry valid HMAC")
+}
+
+async fn drain_udp_packets(sock: &UdpSocket) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut buf = [0u8; 256];
+    while let Ok(Ok((len, _))) =
+        tokio::time::timeout(Duration::from_millis(25), sock.recv_from(&mut buf)).await
+    {
+        out.push(buf[..len].to_vec());
+    }
+    out
+}
+
+#[tokio::test]
+async fn manual_disconnect_persists_when_notices_lost_and_requires_user_initiated_reconnect() {
+    use dualpad_pc::protocol::PAIR_FLAG_USER_INITIATED;
+    let h = Harness::new(true).await;
+    let c1 = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let dev_id = [51; 16];
+    let t0 = Instant::now();
+    let (_s1, _k1, slot1, dk1) = pair_qr_at(&h.state, dev_id, 1, STYLE_XBOX, &c1, t0).await;
+    assert_eq!(slot1, 1);
+
+    // 1. Normal dashboard disconnect marks paired device as manually disconnected.
+    h.state
+        .disconnect_slot(1, NOTICE_MANUAL_DISCONNECT)
+        .await
+        .unwrap();
+    let devs = h.state.paired_devices_view();
+    assert_eq!(devs.len(), 1);
+    assert!(devs[0].manually_disconnected);
+    assert!(!h.state.snapshot_players()[0].connected);
+    assert!(!h.vigem.is_plugged(0));
+
+    // 2. Simulate loss of BOTH DISCONNECT_NOTICE packets by draining & discarding them.
+    let dropped = drain_udp_packets(&c1).await;
+    assert_eq!(dropped.len(), 2);
+    assert!(dropped
+        .iter()
+        .all(|p| p[3] == MSG_DISCONNECT_NOTICE && p[16] == NOTICE_MANUAL_DISCONNECT));
+
+    // 3. Automatic reconnect attempt (flags = 0) after lost notices MUST be rejected
+    // with HMAC-authenticated ErrManualDisconnect and leave the slot disconnected.
+    let auto_ack = send_reconnect_expect(
+        &h.state,
+        dev_id,
+        &dk1,
+        0,
+        61,
+        &c1,
+        t0 + Duration::from_secs(9),
+    )
+    .await;
+    assert_eq!(auto_ack.status, PairStatus::ErrManualDisconnect);
+    assert!(!h.state.snapshot_players()[0].connected);
+    assert!(!h.vigem.is_plugged(0));
+    assert!(h.state.paired_devices_view()[0].manually_disconnected);
+
+    // 4. Intentional user reconnect (PAIR_FLAG_USER_INITIATED) succeeds and clears the flag.
+    let user_ack = send_reconnect_expect(
+        &h.state,
+        dev_id,
+        &dk1,
+        PAIR_FLAG_USER_INITIATED,
+        62,
+        &c1,
+        t0 + Duration::from_secs(10),
+    )
+    .await;
+    assert_eq!(user_ack.status, PairStatus::Ok);
+    assert_eq!(user_ack.assigned_slot, 1);
+    assert!(h.state.snapshot_players()[0].connected);
+    assert!(h.vigem.is_plugged(0));
+    assert!(!h.state.paired_devices_view()[0].manually_disconnected);
+
+    h.state.shutdown().await;
+}
+
+#[tokio::test]
+async fn manual_disconnect_vs_forget_and_temp_wifi_outage_recovery() {
+    use dualpad_pc::protocol::PAIR_FLAG_USER_INITIATED;
+    let h = Harness::new(true).await;
+    let c1 = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let dev_id = [52; 16];
+    let t0 = Instant::now();
+    let (_s1, _k1, _slot1, dk1) = pair_qr_at(&h.state, dev_id, 1, STYLE_PS, &c1, t0).await;
+
+    // 6. Temporary Wi-Fi interruption (>10 s session expiry) retains normal automatic recovery.
+    h.state
+        .tick_watchdog(t0 + Duration::from_secs(11), false)
+        .await;
+    assert!(!h.state.snapshot_players()[0].connected);
+    assert!(!h.state.paired_devices_view()[0].manually_disconnected);
+    let _ = drain_udp_packets(&c1).await;
+
+    let wifi_ack = send_reconnect_expect(
+        &h.state,
+        dev_id,
+        &dk1,
+        0,
+        71,
+        &c1,
+        t0 + Duration::from_secs(12),
+    )
+    .await;
+    assert_eq!(wifi_ack.status, PairStatus::Ok);
+    assert!(h.state.snapshot_players()[0].connected);
+
+    // 5. Forget device removes credentials completely so even user-initiated reconnect fails.
+    h.state.forget_device(&hex::encode(dev_id)).await.unwrap();
+    let _ = drain_udp_packets(&c1).await;
+    assert!(h.state.paired_devices_view().is_empty());
+
+    let req = encode_pair_req(
+        &PairReq {
+            pair_mode: PAIR_MODE_RECONNECT,
+            pref_slot: 0,
+            initial_style: STYLE_PS,
+            flags: PAIR_FLAG_USER_INITIATED,
+            invite_id: 0,
+            device_id: dev_id,
+            client_nonce: [72; 16],
+            device_name: "Phone52".into(),
+        },
+        &dk1,
+    );
+    h.state
+        .handle_udp_packet_at(&req, c1.local_addr().unwrap(), t0 + Duration::from_secs(13))
+        .await;
+    let mut buf = [0u8; 256];
+    let (n, _) = c1.recv_from(&mut buf).await.unwrap();
+    assert_eq!(n, dualpad_pc::protocol::PAIR_ACK_LEN);
+    assert_eq!(buf[4], PairStatus::ErrUnauthorized as u8);
+    assert!(!h.state.snapshot_players()[0].connected);
+
+    h.state.shutdown().await;
+}
+
+#[tokio::test]
+async fn manual_disconnect_persists_across_server_restart_while_normal_device_recovers() {
+    use dualpad_pc::protocol::PAIR_FLAG_USER_INITIATED;
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("dualpad-restart-{nanos}"));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let c1 = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let c2 = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let dev1 = [61; 16];
+    let dev2 = [62; 16];
+    let t0 = Instant::now();
+
+    let (dk1, dk2) = {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let st1 = AppState::new(
+            0,
+            sock.local_addr().unwrap().port(),
+            0,
+            dir.clone(),
+            None,
+            None,
+            Arc::new(MockVigemManager::new(true)),
+            Box::new(RecordingKb {
+                events: Arc::new(Mutex::new(Vec::new())),
+            }),
+            sock,
+        );
+        let (_, _, _, dk1) = pair_qr_at(&st1, dev1, 1, STYLE_XBOX, &c1, t0).await;
+        let (_, _, _, dk2) = pair_qr_at(&st1, dev2, 2, STYLE_PS, &c2, t0).await;
+
+        // Manually disconnect P1; leave P2 connected before server restart.
+        st1.disconnect_slot(1, NOTICE_MANUAL_DISCONNECT)
+            .await
+            .unwrap();
+        st1.shutdown().await; // Flushes dualpad_devices.json to disk.
+        (dk1, dk2)
+    };
+    let _ = drain_udp_packets(&c1).await;
+    let _ = drain_udp_packets(&c2).await;
+
+    // 7. Boot fresh AppState from the same config_dir (simulated PC server restart).
+    let sock2 = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let st2 = AppState::new(
+        0,
+        sock2.local_addr().unwrap().port(),
+        0,
+        dir.clone(),
+        None,
+        None,
+        Arc::new(MockVigemManager::new(true)),
+        Box::new(RecordingKb {
+            events: Arc::new(Mutex::new(Vec::new())),
+        }),
+        sock2,
+    );
+
+    // P1 automatic reconnect MUST still be rejected after restart.
+    let p1_auto =
+        send_reconnect_expect(&st2, dev1, &dk1, 0, 81, &c1, t0 + Duration::from_secs(20)).await;
+    assert_eq!(p1_auto.status, PairStatus::ErrManualDisconnect);
+    assert!(!st2.snapshot_players()[0].connected);
+
+    // P2 (not manually disconnected) recovers automatically after restart.
+    let p2_auto =
+        send_reconnect_expect(&st2, dev2, &dk2, 0, 82, &c2, t0 + Duration::from_secs(20)).await;
+    assert_eq!(p2_auto.status, PairStatus::Ok);
+    assert_eq!(p2_auto.assigned_slot, 2);
+    assert!(st2.snapshot_players()[1].connected);
+
+    // P1 intentional reconnect succeeds after restart.
+    let p1_user = send_reconnect_expect(
+        &st2,
+        dev1,
+        &dk1,
+        PAIR_FLAG_USER_INITIATED,
+        83,
+        &c1,
+        t0 + Duration::from_secs(21),
+    )
+    .await;
+    assert_eq!(p1_user.status, PairStatus::Ok);
+    assert_eq!(p1_user.assigned_slot, 1);
+    assert!(st2.snapshot_players()[0].connected);
+
+    st2.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn manual_disconnect_of_player1_leaves_player2_independent() {
+    let h = Harness::new(true).await;
+    let c1 = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let c2 = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let t0 = Instant::now();
+    let (_s1, _k1, _, dk1) = pair_qr_at(&h.state, [71; 16], 1, STYLE_XBOX, &c1, t0).await;
+    let (s2, k2, _, _) = pair_qr_at(&h.state, [72; 16], 2, STYLE_PS, &c2, t0).await;
+
+    // 8. Disconnect P1 and attempt auto-reconnect while P2 plays continuously.
+    h.state
+        .disconnect_slot(1, NOTICE_MANUAL_DISCONNECT)
+        .await
+        .unwrap();
+    let _ = drain_udp_packets(&c1).await;
+
+    let ack = send_reconnect_expect(
+        &h.state,
+        [71; 16],
+        &dk1,
+        0,
+        90,
+        &c1,
+        t0 + Duration::from_secs(1),
+    )
+    .await;
+    assert_eq!(ack.status, PairStatus::ErrManualDisconnect);
+
+    let p2_rep = encode_input_report(
+        &InputReportPacket {
+            session_id: s2,
+            seq: 1,
+            buttons: 0x8000,
+            left_trigger: 0,
+            right_trigger: 180,
+            thumb_lx: -12000,
+            thumb_ly: 0,
+            thumb_rx: 0,
+            thumb_ry: 0,
+            report_flags: 0,
+        },
+        &k2,
+    );
+    h.state
+        .handle_udp_packet_at(
+            &p2_rep,
+            c2.local_addr().unwrap(),
+            t0 + Duration::from_secs(1),
+        )
+        .await;
+    assert!(!h.state.snapshot_players()[0].connected);
+    assert!(!h.vigem.is_plugged(0));
+    assert!(h.state.snapshot_players()[1].connected);
+    assert!(h.vigem.is_plugged(1));
+    assert_eq!(h.state.snapshot_players()[1].report.buttons, 0x8000);
+
+    let ping = encode_ping(
+        &PingPacket {
+            session_id: s2,
+            ping_seq: 7,
+        },
+        &k2,
+    );
+    h.state
+        .handle_udp_packet_at(&ping, c2.local_addr().unwrap(), t0 + Duration::from_secs(1))
+        .await;
+    let mut buf = [0u8; 128];
+    let (n, _) = c2.recv_from(&mut buf).await.unwrap();
+    let pong = decode_pong(&buf[..n], &k2).unwrap();
+    assert_eq!(pong.ping_seq, 7);
+    assert_eq!(pong.assigned_slot, 2);
+
+    h.state.shutdown().await;
+}
+
+#[tokio::test]
+async fn sustained_rumble_refreshes_for_15_seconds_updates_intensity_and_stops_cleanly() {
+    let h = Harness::new(true).await;
+    let c1 = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let t0 = Instant::now();
+    let (s1, k1, _, _) = pair_qr_at(&h.state, [81; 16], 1, STYLE_XBOX, &c1, t0).await;
+
+    // 1. Constant (200, 100) rumble lasting 15 seconds with periodic input keeping freshness alive.
+    h.state.handle_rumble_event_at(0, 200, 100, t0).await;
+    let mut events: Vec<(Duration, u8, u8)> = Vec::new();
+    for pkt in drain_udp_packets(&c1).await {
+        if pkt[3] == MSG_STATUS_EVENT && dualpad_pc::protocol::verify_tag(&k1, &pkt) {
+            assert_eq!(pkt[19], 0xFF); // style unchanged
+            events.push((Duration::ZERO, pkt[17], pkt[18]));
+        }
+    }
+    assert_eq!(events, vec![(Duration::ZERO, 200, 100)]);
+
+    let mut seq = 1u32;
+    let mut elapsed_ms = 0u64;
+    while elapsed_ms < 15_000 {
+        elapsed_ms += 100;
+        let now = t0 + Duration::from_millis(elapsed_ms);
+        let rep = encode_input_report(
+            &InputReportPacket {
+                session_id: s1,
+                seq,
+                buttons: 0,
+                left_trigger: 0,
+                right_trigger: 0,
+                thumb_lx: 0,
+                thumb_ly: 0,
+                thumb_rx: 0,
+                thumb_ry: 0,
+                report_flags: 1,
+            },
+            &k1,
+        );
+        seq += 1;
+        h.state
+            .handle_udp_packet_at(&rep, c1.local_addr().unwrap(), now)
+            .await;
+        h.state.tick_watchdog(now, false).await;
+        for pkt in drain_udp_packets(&c1).await {
+            if pkt[3] == MSG_STATUS_EVENT && dualpad_pc::protocol::verify_tag(&k1, &pkt) {
+                assert_eq!(pkt[19], 0xFF);
+                events.push((Duration::from_millis(elapsed_ms), pkt[17], pkt[18]));
+            }
+        }
+    }
+    // Initial + 10 refreshes (at 1.5s, 3.0s, ..., 15.0s) = 11 total events.
+    assert_eq!(events.len(), 11);
+    assert!(events.iter().all(|&(_, l, s)| l == 200 && s == 100));
+    for w in events.windows(2) {
+        let gap = w[1].0 - w[0].0;
+        assert_eq!(gap, Duration::from_millis(1500));
+        // 4. Even if one refresh is lost, the next refresh arrives within 3000 ms (< 4000 ms Android cutoff).
+        assert!(gap * 2 < Duration::from_millis(4000));
+    }
+
+    // 2. Changing motor intensity sends immediately and refreshes new intensity.
+    let t_change = t0 + Duration::from_millis(15_200);
+    h.state.handle_rumble_event_at(0, 80, 240, t_change).await;
+    let changed = drain_udp_packets(&c1).await;
+    assert_eq!(changed.len(), 1);
+    assert_eq!((changed[0][17], changed[0][18]), (80, 240));
+    let mut cur_ms = 15_200u64;
+    let mut changed_ref = Vec::new();
+    while cur_ms < 16_700 {
+        cur_ms += 200;
+        if cur_ms > 16_700 {
+            cur_ms = 16_700;
+        }
+        let now = t0 + Duration::from_millis(cur_ms);
+        let rep = encode_input_report(
+            &InputReportPacket {
+                session_id: s1,
+                seq,
+                buttons: 0,
+                left_trigger: 0,
+                right_trigger: 0,
+                thumb_lx: 0,
+                thumb_ly: 0,
+                thumb_rx: 0,
+                thumb_ry: 0,
+                report_flags: 1,
+            },
+            &k1,
+        );
+        seq += 1;
+        h.state
+            .handle_udp_packet_at(&rep, c1.local_addr().unwrap(), now)
+            .await;
+        h.state.tick_watchdog(now, false).await;
+        changed_ref.extend(drain_udp_packets(&c1).await);
+    }
+    assert_eq!(changed_ref.len(), 1);
+    assert_eq!((changed_ref[0][17], changed_ref[0][18]), (80, 240));
+
+    // 3. Explicit stop (0, 0) cancels immediately and emits ZERO traffic while idle.
+    let t_stop = t0 + Duration::from_millis(16_800);
+    h.state.handle_rumble_event_at(0, 0, 0, t_stop).await;
+    let stopped = drain_udp_packets(&c1).await;
+    assert_eq!(stopped.len(), 1);
+    assert_eq!((stopped[0][17], stopped[0][18]), (0, 0));
+    for step in 1..=6 {
+        let now = t_stop + Duration::from_millis(step * 1000);
+        let rep = encode_input_report(
+            &InputReportPacket {
+                session_id: s1,
+                seq,
+                buttons: 0,
+                left_trigger: 0,
+                right_trigger: 0,
+                thumb_lx: 0,
+                thumb_ly: 0,
+                thumb_rx: 0,
+                thumb_ry: 0,
+                report_flags: 1,
+            },
+            &k1,
+        );
+        seq += 1;
+        h.state
+            .handle_udp_packet_at(&rep, c1.local_addr().unwrap(), now)
+            .await;
+        h.state.tick_watchdog(now, false).await;
+        assert!(drain_udp_packets(&c1).await.is_empty());
+    }
+
+    // Bounded dashboard test_rumble_at stops after TEST_RUMBLE_DURATION and does NOT loop.
+    let t_test = t_stop + Duration::from_millis(6200);
+    let rep = encode_input_report(
+        &InputReportPacket {
+            session_id: s1,
+            seq,
+            buttons: 0,
+            left_trigger: 0,
+            right_trigger: 0,
+            thumb_lx: 0,
+            thumb_ly: 0,
+            thumb_rx: 0,
+            thumb_ry: 0,
+            report_flags: 1,
+        },
+        &k1,
+    );
+    h.state
+        .handle_udp_packet_at(&rep, c1.local_addr().unwrap(), t_test)
+        .await;
+    h.state.test_rumble_at(1, t_test).await.unwrap();
+    let pulse = drain_udp_packets(&c1).await;
+    assert_eq!(pulse.len(), 1);
+    assert_eq!((pulse[0][17], pulse[0][18]), (210, 170));
+    h.state
+        .tick_watchdog(t_test + Duration::from_millis(200), false)
+        .await;
+    assert!(drain_udp_packets(&c1).await.is_empty());
+    // Feed input so we don't hit input_stale before test rumble expiry.
+    let rep2 = encode_input_report(
+        &InputReportPacket {
+            session_id: s1,
+            seq: seq + 1,
+            buttons: 0,
+            left_trigger: 0,
+            right_trigger: 0,
+            thumb_lx: 0,
+            thumb_ly: 0,
+            thumb_rx: 0,
+            thumb_ry: 0,
+            report_flags: 1,
+        },
+        &k1,
+    );
+    let t_test_end = t_test + Duration::from_millis(360);
+    h.state
+        .handle_udp_packet_at(&rep2, c1.local_addr().unwrap(), t_test_end)
+        .await;
+    h.state.tick_watchdog(t_test_end, false).await;
+    let end_pulse = drain_udp_packets(&c1).await;
+    assert_eq!(end_pulse.len(), 1);
+    assert_eq!((end_pulse[0][17], end_pulse[0][18]), (0, 0));
+    assert!(!h.state.snapshot_players()[0].rumble_active);
+
+    h.state.shutdown().await;
+}
+
+#[tokio::test]
+async fn sustained_rumble_stops_on_disconnect_swap_dashboard_disable_mode_switch_and_unplug() {
+    let h = Harness::new(true).await;
+    let c1 = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let c2 = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let t0 = Instant::now();
+    let (s1, k1, _, _) = pair_qr_at(&h.state, [82; 16], 1, STYLE_XBOX, &c1, t0).await;
+    let (s2, k2, _, _) = pair_qr_at(&h.state, [83; 16], 2, STYLE_PS, &c2, t0).await;
+
+    let keepalive = |s, k, seq, now, sock: &UdpSocket| {
+        let st = h.state.clone();
+        let addr = sock.local_addr().unwrap();
+        async move {
+            let r = encode_input_report(
+                &InputReportPacket {
+                    session_id: s,
+                    seq,
+                    buttons: 0,
+                    left_trigger: 0,
+                    right_trigger: 0,
+                    thumb_lx: 0,
+                    thumb_ly: 0,
+                    thumb_rx: 0,
+                    thumb_ry: 0,
+                    report_flags: 1,
+                },
+                &k,
+            );
+            st.handle_udp_packet_at(&r, addr, now).await;
+        }
+    };
+
+    // 6. Player swap during P1 vibration must stop both and NEVER transfer P1 rumble to P2.
+    h.state.handle_rumble_event_at(0, 220, 120, t0).await;
+    let _ = drain_udp_packets(&c1).await;
+    h.state.swap_players().await.unwrap();
+    let c1_swap = drain_udp_packets(&c1).await;
+    let c2_swap = drain_udp_packets(&c2).await;
+    assert!(c1_swap
+        .iter()
+        .any(|p| p[3] == MSG_STATUS_EVENT && p[17] == 0 && p[18] == 0));
+    assert!(c2_swap
+        .iter()
+        .any(|p| p[3] == MSG_STATUS_EVENT && p[17] == 0 && p[18] == 0));
+    keepalive(s1, k1, 1, t0 + Duration::from_millis(1600), &c1).await;
+    keepalive(s2, k2, 1, t0 + Duration::from_millis(1600), &c2).await;
+    h.state
+        .tick_watchdog(t0 + Duration::from_millis(1600), false)
+        .await;
+    assert!(drain_udp_packets(&c1).await.is_empty());
+    assert!(drain_udp_packets(&c2).await.is_empty());
+
+    // 7. Rumble disabled through dashboard cancels vibration & stops refreshes.
+    let t1 = t0 + Duration::from_millis(1700);
+    keepalive(s2, k2, 2, t1, &c2).await;
+    h.state.handle_rumble_event_at(0, 200, 200, t1).await; // s2 is now in slot 0
+    let _ = drain_udp_packets(&c2).await;
+    h.state
+        .update_player(
+            1,
+            PlayerSettingsPatch {
+                output_mode: None,
+                style: None,
+                deadzone: None,
+                rumble_enabled: Some(false),
+                key_map: None,
+            },
+        )
+        .await
+        .unwrap();
+    let off = drain_udp_packets(&c2).await;
+    assert_eq!(off.len(), 1);
+    assert_eq!((off[0][17], off[0][18]), (0, 0));
+    keepalive(s2, k2, 3, t1 + Duration::from_millis(1600), &c2).await;
+    h.state
+        .tick_watchdog(t1 + Duration::from_millis(1600), false)
+        .await;
+    assert!(drain_udp_packets(&c2).await.is_empty());
+
+    // Mode switch xbox -> keyboard stops active vibration & refreshes (on slot 2 / s1).
+    let t2 = t1 + Duration::from_millis(1700);
+    keepalive(s1, k1, 2, t2, &c1).await;
+    h.state.handle_rumble_event_at(1, 180, 90, t2).await;
+    let _ = drain_udp_packets(&c1).await;
+    h.state
+        .update_player(
+            2,
+            PlayerSettingsPatch {
+                output_mode: Some("keyboard".into()),
+                style: None,
+                deadzone: None,
+                rumble_enabled: None,
+                key_map: None,
+            },
+        )
+        .await
+        .unwrap();
+    let mode_stop = drain_udp_packets(&c1).await;
+    assert_eq!(mode_stop.len(), 1);
+    assert_eq!((mode_stop[0][17], mode_stop[0][18]), (0, 0));
+    keepalive(s1, k1, 3, t2 + Duration::from_millis(1600), &c1).await;
+    h.state
+        .tick_watchdog(t2 + Duration::from_millis(1600), false)
+        .await;
+    assert!(drain_udp_packets(&c1).await.is_empty());
+    let _ = drain_udp_packets(&c2).await; // Drain stale-input stop from t2+1600 before testing unplug.
+
+    // Re-enable rumble on P1, refresh input freshness, start vibration, then unplug -> sends (0, 0) & clears.
+    let t3 = t2 + Duration::from_millis(1700);
+    keepalive(s2, k2, 4, t3, &c2).await;
+    h.state
+        .update_player(
+            1,
+            PlayerSettingsPatch {
+                output_mode: None,
+                style: None,
+                deadzone: None,
+                rumble_enabled: Some(true),
+                key_map: None,
+            },
+        )
+        .await
+        .unwrap();
+    h.state.handle_rumble_event_at(0, 150, 150, t3).await;
+    let active_on = drain_udp_packets(&c2).await;
+    assert_eq!(active_on.len(), 1);
+    assert_eq!((active_on[0][17], active_on[0][18]), (150, 150));
+    h.vigem.unplug(0).unwrap();
+    let unplug_pkts = drain_udp_packets(&c2).await;
+    assert!(unplug_pkts
+        .iter()
+        .any(|p| p[3] == MSG_STATUS_EVENT && p[17] == 0 && p[18] == 0));
+
+    // 5. Disconnect during vibration clears state and emits no refreshes.
+    h.vigem.plug_in(0).unwrap();
+    let t4 = t3 + Duration::from_millis(100);
+    keepalive(s2, k2, 5, t4, &c2).await;
+    h.state.handle_rumble_event_at(0, 240, 240, t4).await;
+    let _ = drain_udp_packets(&c2).await;
+    h.state
+        .disconnect_slot(1, NOTICE_MANUAL_DISCONNECT)
+        .await
+        .unwrap();
+    let _ = drain_udp_packets(&c2).await;
+    assert!(!h.state.snapshot_players()[0].rumble_active);
+    h.state
+        .tick_watchdog(t4 + Duration::from_millis(2000), false)
+        .await;
+    assert!(drain_udp_packets(&c2).await.is_empty());
+
+    h.state.shutdown().await;
+}
+
+#[tokio::test]
+async fn sustained_rumble_independent_simultaneous_two_players() {
+    let h = Harness::new(true).await;
+    let c1 = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let c2 = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let t0 = Instant::now();
+    let (s1, k1, _, _) = pair_qr_at(&h.state, [84; 16], 1, STYLE_XBOX, &c1, t0).await;
+    let (s2, k2, _, _) = pair_qr_at(&h.state, [85; 16], 2, STYLE_PS, &c2, t0).await;
+
+    // 8. Independent simultaneous player vibration.
+    h.state.handle_rumble_event_at(0, 220, 40, t0).await;
+    h.state
+        .handle_rumble_event_at(1, 60, 190, t0 + Duration::from_millis(500))
+        .await;
+    let _ = drain_udp_packets(&c1).await;
+    let _ = drain_udp_packets(&c2).await;
+
+    // At +1500ms only P1 refreshes; at +2000ms only P2 refreshes.
+    let t1 = t0 + Duration::from_millis(1500);
+    for (s, k, c) in [(s1, k1, &c1), (s2, k2, &c2)] {
+        let r = encode_input_report(
+            &InputReportPacket {
+                session_id: s,
+                seq: 1,
+                buttons: 0,
+                left_trigger: 0,
+                right_trigger: 0,
+                thumb_lx: 0,
+                thumb_ly: 0,
+                thumb_rx: 0,
+                thumb_ry: 0,
+                report_flags: 1,
+            },
+            &k,
+        );
+        h.state
+            .handle_udp_packet_at(&r, c.local_addr().unwrap(), t1)
+            .await;
+    }
+    h.state.tick_watchdog(t1, false).await;
+    let p1_r1 = drain_udp_packets(&c1).await;
+    let p2_r1 = drain_udp_packets(&c2).await;
+    assert_eq!(p1_r1.len(), 1);
+    assert_eq!((p1_r1[0][17], p1_r1[0][18]), (220, 40));
+    assert!(p2_r1.is_empty());
+
+    let t_ka = t0 + Duration::from_millis(1750);
+    let t2 = t0 + Duration::from_millis(2000);
+    for (seq, now) in [(2u32, t_ka), (3u32, t2)] {
+        for (s, k, c) in [(s1, k1, &c1), (s2, k2, &c2)] {
+            let r = encode_input_report(
+                &InputReportPacket {
+                    session_id: s,
+                    seq,
+                    buttons: 0,
+                    left_trigger: 0,
+                    right_trigger: 0,
+                    thumb_lx: 0,
+                    thumb_ly: 0,
+                    thumb_rx: 0,
+                    thumb_ry: 0,
+                    report_flags: 1,
+                },
+                &k,
+            );
+            h.state
+                .handle_udp_packet_at(&r, c.local_addr().unwrap(), now)
+                .await;
+        }
+    }
+    h.state.tick_watchdog(t2, false).await;
+    let p1_r2 = drain_udp_packets(&c1).await;
+    let p2_r2 = drain_udp_packets(&c2).await;
+    assert!(p1_r2.is_empty());
+    assert_eq!(p2_r2.len(), 1);
+    assert_eq!((p2_r2[0][17], p2_r2[0][18]), (60, 190));
+
+    // Stopping P1 leaves P2 vibrating & refreshing uninterrupted.
+    h.state.handle_rumble_event_at(0, 0, 0, t2).await;
+    let p1_stop = drain_udp_packets(&c1).await;
+    assert_eq!((p1_stop[0][17], p1_stop[0][18]), (0, 0));
+
+    let t3 = t0 + Duration::from_millis(3500);
+    for (s, k, c) in [(s1, k1, &c1), (s2, k2, &c2)] {
+        let r = encode_input_report(
+            &InputReportPacket {
+                session_id: s,
+                seq: 4,
+                buttons: 0,
+                left_trigger: 0,
+                right_trigger: 0,
+                thumb_lx: 0,
+                thumb_ly: 0,
+                thumb_rx: 0,
+                thumb_ry: 0,
+                report_flags: 1,
+            },
+            &k,
+        );
+        h.state
+            .handle_udp_packet_at(&r, c.local_addr().unwrap(), t3)
+            .await;
+    }
+    h.state.tick_watchdog(t3, false).await;
+    assert!(drain_udp_packets(&c1).await.is_empty());
+    let p2_r3 = drain_udp_packets(&c2).await;
+    assert_eq!(p2_r3.len(), 1);
+    assert_eq!((p2_r3[0][17], p2_r3[0][18]), (60, 190));
+
+    h.state.shutdown().await;
+}

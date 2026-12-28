@@ -81,6 +81,8 @@ pub struct PairedDeviceRecord {
     pub last_slot: u8,
     pub style: String,
     pub paired_at_epoch_s: u64,
+    #[serde(default)]
+    pub manually_disconnected: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

@@ -67,7 +67,7 @@ dualpad://<HOST>:<UDP_PORT>?v=2&id=<16-hex-invite-id>&k=<base64url-nopad-32byte-
 | 4 | 1 | `u8` | `pair_mode`: `0` = QR invite, `1` = Manual code, `2` = Reconnect |
 | 5 | 1 | `u8` | `pref_slot`: `0` = Auto, `1` = P1, `2` = P2 |
 | 6 | 1 | `u8` | `initial_style`: `0` = PlayStation, `1` = Xbox |
-| 7 | 1 | `u8` | `flags` (reserved, `0`) |
+| 7 | 1 | `u8` | `flags`: bit `0` = `PAIR_FLAG_USER_INITIATED` (`0x01`, set only on explicit user-initiated reconnects; `0` for automatic recovery, QR, and manual pairing) |
 | 8 | 8 | `u64` | `invite_id` (`0` for Manual/Reconnect) |
 | 16 | 16 | `[u8; 16]` | `device_id` (random 16-byte persistent device ID) |
 | 32 | 16 | `[u8; 16]` | `client_nonce` (fresh CSPRNG nonce per attempt) |
@@ -103,8 +103,9 @@ Status codes:
 - `5` = `ERR_UNAUTHORIZED` (invalid MAC, unknown/forgotten device, rejected manual pair)
 - `6` = `ERR_RATE_LIMITED`
 - `7` = `ERR_VERSION_MISMATCH`
+- `8` = `ERR_MANUAL_DISCONNECT` (device is paired but was manually disconnected on the PC; automatic reconnect without `PAIR_FLAG_USER_INITIATED` is rejected with an HMAC-authenticated response)
 
-Security rule: clients only accept `OK` or `PENDING_APPROVAL` when `hmac_tag` verifies against `auth_key` AND `echo_nonce == client_nonce[0..8]`. Error responses without an active matching `auth_key` may carry a zero tag and are treated as non-authoritative status hints (never mutating stored keys).
+Security rule: clients only accept `OK`, `PENDING_APPROVAL`, or `ERR_MANUAL_DISCONNECT` when `hmac_tag` verifies against `auth_key` AND `echo_nonce == client_nonce[0..8]`. Error responses without an active matching `auth_key` may carry a zero tag and are treated as non-authoritative status hints (never mutating stored keys).
 
 ### 4.3 `INPUT_REPORT` (`0x02`) — Phone → PC — **48 bytes**
 | Offset | Size | Type | Description |
@@ -198,9 +199,10 @@ Security rule: clients only accept `OK` or `PENDING_APPROVAL` when `hmac_tag` ve
 - **Disconnect behavior:**
   - `APP_PAUSE` (`reason = 1`) immediately neutralizes input and cleans up active outputs without revoking `device_key`, allowing safe resume.
   - `USER_EXIT` (`reason = 0`) revokes the session and cleans up outputs.
-  - Dashboard `MANUAL_DISCONNECT` revokes the session and requires intentional user reconnection (background pings cannot recreate a revoked session).
+  - Dashboard `MANUAL_DISCONNECT` revokes the session, persists `manuallyDisconnected = true` on the paired device record (surviving server restarts and lost UDP `DISCONNECT_NOTICE` packets), and requires an intentional user reconnect carrying `PAIR_FLAG_USER_INITIATED`.
   - `DEVICE_FORGOTTEN` revokes the session and deletes the paired `device_key`.
-- **Reconnection:** After network loss or PC restart (when `device_key` is still paired), the client sends `PAIR_REQ(mode=2)` authenticated with `device_key` to establish a new `session_id` and fresh `session_key`. Manual disconnect sets a client flag preventing automatic reconnect.
+- **Reconnection:** After network loss or PC restart (when `device_key` is still paired and not manually disconnected), the client sends `PAIR_REQ(mode=2, flags=0)` authenticated with `device_key` to establish a new `session_id` and fresh `session_key`. If the device is marked `manuallyDisconnected` on the PC, automatic reconnects (`flags=0`) are rejected with HMAC-signed `PAIR_ACK(ERR_MANUAL_DISCONNECT = 8)`. Explicit user-initiated reconnects set `PAIR_FLAG_USER_INITIATED (0x01)` to clear the flag and reconnect.
+- **Sustained rumble refresh:** While a game requests nonzero vibration in Xbox mode with rumble enabled, the PC retains the current `(large_motor, small_motor)` state per slot and re-transmits signed `STATUS_EVENT` packets every `1500 ms` (well inside Android's `4000 ms` safety cutoff, tolerating a dropped refresh packet). Zero network traffic is emitted when rumble is idle (`(0, 0)`). Android refreshes its safety timeout without restarting the vibrator waveform when intensity is unchanged. Dashboard test vibration is bounded (`350 ms`) and independent from sustained game rumble state.
 - **Authoritative Swap:** The PC owns slot assignment (`1` or `2`). Subsequent `INPUT_REPORT`/`PING` packets carry `session_id` (not `pref_slot`), so swapping P1 ↔ P2 can never be undone by a phone packet.
 - **Style Sync:** `STATUS_EVENT` sends `style_update = 0xFF` during rumble or slot events so button styles are only updated when explicitly changed from the PC dashboard (`style_changed` flag set). Phone style toggles send `STYLE_UPDATE (0x05)`.
 

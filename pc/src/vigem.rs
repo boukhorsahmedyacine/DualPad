@@ -1494,8 +1494,10 @@ mod win_vigem {
                             };
                             match res {
                                 Ok(Some(_)) => {
-                                    if let Some(cb) = rcb_clone.lock().unwrap().clone() {
-                                        cb(slot_idx, notif.large_motor, notif.small_motor);
+                                    if rumble_plugged.load(Ordering::Acquire) {
+                                        if let Some(cb) = rcb_clone.lock().unwrap().clone() {
+                                            cb(slot_idx, notif.large_motor, notif.small_motor);
+                                        }
                                     }
                                 }
                                 Ok(None) => break,

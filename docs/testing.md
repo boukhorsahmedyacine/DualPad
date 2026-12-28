@@ -25,11 +25,13 @@ Observed results:
   - Protocol v1.1 golden vectors byte-for-byte match (`docs/fixtures/protocol_v1_1_vectors.json`), tampered MAC, malformed length, and legacy v1.0 detection
   - ViGEmBus `MockVigemManager`, `UnsupportedVigemManager`, and **8 deterministic delayed-worker `QueuedVigemManager` tests** (rapid press/release, 5x quick taps, simultaneous button/trigger combos, analog coalescing during digital transitions, player swap discarding old-generation reports, disconnect preempting queued gameplay reports, queue overflow recovery, shutdown preemption)
   - Session single-use QR invite reuse rejection, legacy warning flag, invalid patch rejection
-- Rust integration tests (`tests/integration_v1_1.rs`): **10 passed, 0 failed** (0.12 s)
+- Rust integration tests (`tests/integration_v1_1.rs`): **17 passed, 0 failed** (4.73 s)
   - Two independent players, third-device occupied-slot rejection, forced-slot P1 ↔ P2 swap, duplicate/out-of-order rejection, clean disconnect, persistent manual dashboard disconnect (background ping cannot recreate session)
   - Pings never keeping stale input alive, watchdog neutralizing Xbox report + sending stop-rumble `STATUS_EVENT` (`0x82`, `style=0xFF`), phone `STYLE_UPDATE` sync
   - Manual 6-digit pairing → pending approval → PC approve → device key unwrap → Forget Device revokes active session & blocks reconnect
   - Idempotent duplicate `PAIR_REQ` retry cache across QR and Reconnect (constant-time `req_tag` checked) and purge on Forget Device
+  - Authoritative manual disconnect persistence across lost UDP notices, automatic reconnect rejection (`ErrManualDisconnect = 8`), user-initiated reconnect recovery, Forget vs temporary Wi-Fi outage, server restart persistence, and independent P2 play during P1 disconnect
+  - Sustained rumble refresh (15 s constant motor intensity every 1500 ms, intensity changes, explicit stop + zero idle traffic, bounded 350 ms `test_rumble`, clearing on disconnect/swap/dashboard disable/keyboard switch/unplug, and independent simultaneous 2P vibration)
   - End-to-end `AppState` + delayed `QueuedVigemManager` swap & disconnect never leaking stale reports
   - Shared keyboard mode & Xbox mode-switch release leaving P2 key held
   - ViGEmBus plug-in failure surfacing error without silently switching to keyboard mode
@@ -48,15 +50,17 @@ javac --release 11 -encoding UTF-8 \
   src/com/dualpad/controller/DpadLogic.java \
   src/com/dualpad/controller/MultiTouchState.java \
   src/com/dualpad/controller/MotionSteerLogic.java \
+  src/com/dualpad/controller/RumbleLogic.java \
   src/com/dualpad/controller/TxScheduler.java \
   src/com/dualpad/controller/UdpGamepadClient.java \
   test/com/dualpad/controller/DualPadUnitTests.java
 java -cp "build/test:/usr/share/java/junit4.jar:/usr/share/java/hamcrest-core.jar" \
   org.junit.runner.JUnitCore com.dualpad.controller.DualPadUnitTests
 ```
-Observed results: **12 passed, 0 failed** (0.133 s). Verified:
+Observed results: **14 passed, 0 failed** (0.137 s). Verified:
 - Byte-for-byte cross-language agreement with Python/Rust golden protocol vectors, QR & manual validation, 8-way D-Pad cardinals/diagonals/deadzone, ref-counted multi-touch & toggle reset, reverse-landscape motion steering & calibration, and `TxScheduler` digital-tap preservation with analog coalescing.
-- `UdpGamepadClient` pause/resume state machine (`PAUSED` invalidates credentials and resumes with fresh reconnect + neutral report; initial `onResume()` during QR pairing does not clobber active invite; `PAIR_MODE_RECONNECT` uses `deviceKey`; manual disconnect persists across pause/resume until `manualReconnect()`; forgotten devices stay `AUTH_FAILED` across pause/resume/manual reconnect; rapid pause/resume & delayed old-session `PAIR_ACK`/`DISCONNECT_NOTICE` cannot corrupt state; deterministic fake `NanoClock` checks for `TxScheduler.poll`, 33 ms refresh, 1200 ms ping + RTT, 8000 ms stale session timeout, and 1 s → 2 s → 4 s reconnect backoff).
+- `UdpGamepadClient` pause/resume state machine (`PAUSED` invalidates credentials and resumes with fresh reconnect + neutral report; initial `onResume()` during QR pairing does not clobber active invite; `PAIR_MODE_RECONNECT` uses `deviceKey` and sets `PAIR_FLAG_USER_INITIATED`; lost disconnect notices → stale auto-reconnect (`flags=0`) → unsigned `ErrManualDisconnect` rejected → signed `ErrManualDisconnect` enters `MANUALLY_DISCONNECTED` until `manualReconnect()`; forgotten devices stay `AUTH_FAILED` across pause/resume/manual reconnect; rapid pause/resume & delayed old-session `PAIR_ACK`/`DISCONNECT_NOTICE` cannot corrupt state; deterministic fake `NanoClock` checks for `TxScheduler.poll`, 33 ms refresh, 1200 ms ping + RTT, 8000 ms stale session timeout, and 1 s → 2 s → 4 s reconnect backoff).
+- `RumbleLogic` 15 s constant sustained refresh (0 waveform restarts across 10 refreshes), 1 dropped refresh tolerated (< 4 s cutoff), intensity change restarts waveform, explicit stop, and 4 s safety timeout on sustained loss.
 
 ### Dashboard & Distribution Security Tests
 ```bash

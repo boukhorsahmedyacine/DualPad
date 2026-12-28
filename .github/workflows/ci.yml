@@ -159,6 +159,7 @@ jobs:
             src/com/dualpad/controller/DpadLogic.java \
             src/com/dualpad/controller/MultiTouchState.java \
             src/com/dualpad/controller/MotionSteerLogic.java \
+            src/com/dualpad/controller/RumbleLogic.java \
             src/com/dualpad/controller/TxScheduler.java \
             src/com/dualpad/controller/UdpGamepadClient.java \
             test/com/dualpad/controller/DualPadUnitTests.java
