@@ -1,20 +1,54 @@
 use crate::keyboard::{is_valid_key_name, KeyMap};
+use crate::profiles::GameProfile;
+use crate::MAX_PLAYERS;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 
-pub const SETTINGS_SCHEMA_VERSION: u32 = 2;
+pub const SETTINGS_SCHEMA_VERSION: u32 = 3;
 pub const MAX_DEADZONE: f32 = 0.45;
+pub const MIN_TRIGGER_THRESHOLD: u8 = 10;
+pub const MAX_TRIGGER_THRESHOLD: u8 = 240;
+
+fn default_deadzone() -> f32 {
+    0.12
+}
+fn default_trigger_threshold() -> u8 {
+    80
+}
+fn default_rumble_intensity() -> f32 {
+    1.0
+}
+fn default_active_profile() -> String {
+    "default".to_string()
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopPreferences {
+    #[serde(default)]
+    pub start_with_windows: bool,
+    #[serde(default)]
+    pub start_minimized: bool,
+    #[serde(default)]
+    pub driver_prompt_dismissed: bool,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct PlayerSettings {
-    pub output_mode: String, // "xbox" | "keyboard"
+    pub output_mode: String, // "xbox" | "ds4" | "keyboard" | "disabled"
     pub style: String,       // "ps" | "xbox"
     pub deadzone: f32,
+    #[serde(default = "default_deadzone")]
+    pub right_deadzone: f32,
+    #[serde(default = "default_trigger_threshold")]
+    pub trigger_threshold: u8,
     pub rumble_enabled: bool,
+    #[serde(default = "default_rumble_intensity")]
+    pub rumble_intensity: f32,
     pub key_map: KeyMap,
 }
 
@@ -28,24 +62,40 @@ impl PlayerSettings {
             },
             style: "ps".to_string(),
             deadzone: 0.12,
+            right_deadzone: 0.12,
+            trigger_threshold: 80,
             rumble_enabled: true,
-            key_map: if slot == 1 {
-                KeyMap::player1_default()
-            } else {
-                KeyMap::player2_default()
-            },
+            rumble_intensity: 1.0,
+            key_map: KeyMap::default_for_slot(slot),
         }
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if self.output_mode != "xbox" && self.output_mode != "keyboard" {
-            return Err("outputMode must be 'xbox' or 'keyboard'".to_string());
+        if !matches!(
+            self.output_mode.as_str(),
+            "xbox" | "ds4" | "keyboard" | "disabled"
+        ) {
+            return Err("outputMode must be 'xbox', 'ds4', 'keyboard', or 'disabled'".to_string());
         }
         if self.style != "ps" && self.style != "xbox" {
             return Err("style must be 'ps' or 'xbox'".to_string());
         }
         if !self.deadzone.is_finite() || !(0.0..=MAX_DEADZONE).contains(&self.deadzone) {
             return Err(format!("deadzone must be between 0.0 and {MAX_DEADZONE}"));
+        }
+        if !self.right_deadzone.is_finite() || !(0.0..=MAX_DEADZONE).contains(&self.right_deadzone)
+        {
+            return Err(format!(
+                "rightDeadzone must be between 0.0 and {MAX_DEADZONE}"
+            ));
+        }
+        if !(MIN_TRIGGER_THRESHOLD..=MAX_TRIGGER_THRESHOLD).contains(&self.trigger_threshold) {
+            return Err(format!(
+                "triggerThreshold must be between {MIN_TRIGGER_THRESHOLD} and {MAX_TRIGGER_THRESHOLD}"
+            ));
+        }
+        if !self.rumble_intensity.is_finite() || !(0.0..=1.0).contains(&self.rumble_intensity) {
+            return Err("rumbleIntensity must be between 0.0 and 1.0".to_string());
         }
         validate_key_map(&self.key_map)
     }
@@ -65,7 +115,27 @@ pub fn validate_key_map(km: &KeyMap) -> Result<(), String> {
 pub struct PersistedSettings {
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
-    pub players: [PlayerSettings; 2],
+    pub players: [PlayerSettings; MAX_PLAYERS],
+    #[serde(default = "default_active_profile")]
+    pub active_profile: String,
+    #[serde(default)]
+    pub custom_profiles: Vec<GameProfile>,
+    #[serde(default)]
+    pub desktop: DesktopPreferences,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FlexiblePersistedSettings {
+    #[serde(default)]
+    schema_version: u32,
+    players: Vec<PlayerSettings>,
+    #[serde(default = "default_active_profile")]
+    active_profile: String,
+    #[serde(default)]
+    custom_profiles: Vec<GameProfile>,
+    #[serde(default)]
+    desktop: DesktopPreferences,
 }
 
 fn default_schema_version() -> u32 {
@@ -94,8 +164,23 @@ pub struct PersistedDevices {
 }
 
 pub struct LoadResult {
-    pub settings: [PlayerSettings; 2],
+    pub settings: [PlayerSettings; MAX_PLAYERS],
+    pub active_profile: String,
+    pub custom_profiles: Vec<GameProfile>,
+    pub desktop: DesktopPreferences,
     pub notice: Option<String>,
+}
+
+impl LoadResult {
+    fn defaults(vigem_ok: bool, notice: Option<String>) -> Self {
+        Self {
+            settings: std::array::from_fn(|i| PlayerSettings::default_for_slot(i + 1, vigem_ok)),
+            active_profile: default_active_profile(),
+            custom_profiles: Vec::new(),
+            desktop: DesktopPreferences::default(),
+            notice,
+        }
+    }
 }
 
 pub fn resolve_config_dir() -> PathBuf {
@@ -172,8 +257,11 @@ pub fn resolve_apk_path_from(
         }
     }
 
-    const APK_NAMES: [&str; 4] = [
+    const APK_NAMES: [&str; 7] = [
         "DualPad.apk",
+        "DualPad-v1.2.0-beta.1.apk",
+        "DualPad-v1.2.0.apk",
+        "DualPad-v1.2.0-dev-signed.apk",
         "DualPad-v1.1.0-beta.1.apk",
         "DualPad-v1.1.0.apk",
         "DualPad-v1.1.0-dev-signed.apk",
@@ -205,7 +293,12 @@ pub fn resolve_apk_path_from(
         for name in APK_NAMES {
             candidates.push(cur.join("..").join(name));
         }
-        for dist_dir in ["DualPad-v1.1.0-beta.1", "DualPad-v1.1.0"] {
+        for dist_dir in [
+            "DualPad-v1.2.0-beta.1",
+            "DualPad-v1.2.0",
+            "DualPad-v1.1.0-beta.1",
+            "DualPad-v1.1.0",
+        ] {
             for name in APK_NAMES {
                 candidates.push(cur.join("dist").join(dist_dir).join("android").join(name));
             }
@@ -278,18 +371,57 @@ pub fn atomic_write_file(
     })
 }
 
-fn parse_and_validate_settings(raw: &str, vigem_ok: bool) -> Result<[PlayerSettings; 2], String> {
-    let mut parsed: PersistedSettings = serde_json::from_str(raw).map_err(|e| e.to_string())?;
-    for p in &mut parsed.players {
-        p.validate()?;
-        if !vigem_ok {
-            p.output_mode = "keyboard".to_string();
-        }
+fn clamp_unavailable_mode(p: &mut PlayerSettings, vigem_ok: bool) {
+    if !vigem_ok && (p.output_mode == "xbox" || p.output_mode == "ds4") {
+        p.output_mode = "keyboard".to_string();
     }
-    Ok(parsed.players)
 }
 
-/// Load settings from `config_dir`, migrating a legacy v1.0 file if present without deleting it.
+fn parse_and_validate_settings(
+    raw: &str,
+    vigem_ok: bool,
+) -> Result<(PersistedSettings, bool), String> {
+    let parsed: FlexiblePersistedSettings = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+    if parsed.players.len() != 2 && parsed.players.len() != MAX_PLAYERS {
+        return Err(format!(
+            "Expected 2 (v1.0/v1.1) or {MAX_PLAYERS} (v1.2) player entries, got {}",
+            parsed.players.len()
+        ));
+    }
+    let migrated =
+        parsed.players.len() < MAX_PLAYERS || parsed.schema_version < SETTINGS_SCHEMA_VERSION;
+    let mut players: [PlayerSettings; MAX_PLAYERS] =
+        std::array::from_fn(|i| PlayerSettings::default_for_slot(i + 1, vigem_ok));
+    for (idx, mut p) in parsed.players.into_iter().enumerate() {
+        p.validate()?;
+        clamp_unavailable_mode(&mut p, vigem_ok);
+        players[idx] = p;
+    }
+    let mut custom_profiles = Vec::new();
+    for mut cp in parsed.custom_profiles {
+        cp.built_in = false;
+        if cp.validate().is_ok() {
+            custom_profiles.push(cp);
+        }
+    }
+    Ok((
+        PersistedSettings {
+            schema_version: SETTINGS_SCHEMA_VERSION,
+            players,
+            active_profile: if parsed.active_profile.trim().is_empty() {
+                default_active_profile()
+            } else {
+                parsed.active_profile
+            },
+            custom_profiles,
+            desktop: parsed.desktop,
+        },
+        migrated,
+    ))
+}
+
+/// Load settings from `config_dir`, migrating v1.0/v1.1 2-player files to v1.2 schema v3
+/// without deleting or modifying legacy files.
 pub fn load_settings_with_migration(
     config_dir: &Path,
     legacy_path: Option<&Path>,
@@ -299,54 +431,64 @@ pub fn load_settings_with_migration(
     if target.exists() {
         match std::fs::read_to_string(&target) {
             Ok(raw) => match parse_and_validate_settings(&raw, vigem_ok) {
-                Ok(settings) => {
+                Ok((persisted, migrated)) => {
+                    let notice = if migrated {
+                        let backup = target.with_extension("json.v2.bak");
+                        if !backup.exists() {
+                            let _ = std::fs::copy(&target, &backup);
+                        }
+                        if let Ok(json) = serde_json::to_vec_pretty(&persisted) {
+                            let _ = atomic_write_file(&target, &json, false);
+                        }
+                        Some(format!(
+                            "Migrated settings to v1.2 schema v{SETTINGS_SCHEMA_VERSION} (backup saved at {})",
+                            backup.display()
+                        ))
+                    } else {
+                        None
+                    };
                     return LoadResult {
-                        settings,
-                        notice: None,
+                        settings: persisted.players,
+                        active_profile: persisted.active_profile,
+                        custom_profiles: persisted.custom_profiles,
+                        desktop: persisted.desktop,
+                        notice,
                     };
                 }
                 Err(e) => {
                     let backup = target.with_extension("json.corrupt");
                     let _ = std::fs::copy(&target, &backup);
-                    return LoadResult {
-                        settings: [
-                            PlayerSettings::default_for_slot(1, vigem_ok),
-                            PlayerSettings::default_for_slot(2, vigem_ok),
-                        ],
-                        notice: Some(format!(
+                    return LoadResult::defaults(
+                        vigem_ok,
+                        Some(format!(
                             "Corrupt settings ({e}); backed up to {} and loaded defaults",
                             backup.display()
                         )),
-                    };
+                    );
                 }
             },
             Err(e) => {
-                return LoadResult {
-                    settings: [
-                        PlayerSettings::default_for_slot(1, vigem_ok),
-                        PlayerSettings::default_for_slot(2, vigem_ok),
-                    ],
-                    notice: Some(format!("Could not read settings ({e}); loaded defaults")),
-                };
+                return LoadResult::defaults(
+                    vigem_ok,
+                    Some(format!("Could not read settings ({e}); loaded defaults")),
+                );
             }
         }
     }
 
-    // Attempt safe migration from legacy executable-adjacent (or cwd) dualpad_settings.json
     if let Some(leg) = legacy_path {
         if leg.exists() && leg != target {
             match std::fs::read_to_string(leg) {
                 Ok(raw) => match parse_and_validate_settings(&raw, vigem_ok) {
-                    Ok(settings) => {
-                        let payload = PersistedSettings {
-                            schema_version: SETTINGS_SCHEMA_VERSION,
-                            players: settings.clone(),
-                        };
-                        match serde_json::to_vec_pretty(&payload) {
+                    Ok((persisted, _)) => {
+                        match serde_json::to_vec_pretty(&persisted) {
                             Ok(json) => {
                                 if let Err(e) = atomic_write_file(&target, &json, false) {
                                     return LoadResult {
-                                        settings,
+                                        settings: persisted.players,
+                                        active_profile: persisted.active_profile,
+                                        custom_profiles: persisted.custom_profiles,
+                                        desktop: persisted.desktop,
                                         notice: Some(format!(
                                             "Loaded legacy settings from {} (migration write failed: {e})",
                                             leg.display()
@@ -356,7 +498,10 @@ pub fn load_settings_with_migration(
                             }
                             Err(e) => {
                                 return LoadResult {
-                                    settings,
+                                    settings: persisted.players,
+                                    active_profile: persisted.active_profile,
+                                    custom_profiles: persisted.custom_profiles,
+                                    desktop: persisted.desktop,
                                     notice: Some(format!(
                                         "Loaded legacy settings from {} (migration serialize failed: {e})",
                                         leg.display()
@@ -365,50 +510,41 @@ pub fn load_settings_with_migration(
                             }
                         }
                         return LoadResult {
-                            settings,
+                            settings: persisted.players,
+                            active_profile: persisted.active_profile,
+                            custom_profiles: persisted.custom_profiles,
+                            desktop: persisted.desktop,
                             notice: Some(format!(
-                                "Migrated legacy v1.0 settings from {} to {} (original preserved)",
+                                "Migrated legacy settings from {} to {} (original preserved)",
                                 leg.display(),
                                 target.display()
                             )),
                         };
                     }
                     Err(e) => {
-                        return LoadResult {
-                            settings: [
-                                PlayerSettings::default_for_slot(1, vigem_ok),
-                                PlayerSettings::default_for_slot(2, vigem_ok),
-                            ],
-                            notice: Some(format!(
+                        return LoadResult::defaults(
+                            vigem_ok,
+                            Some(format!(
                                 "Skipped corrupt/invalid legacy settings at {} ({e}); original preserved and defaults loaded",
                                 leg.display()
                             )),
-                        };
+                        );
                     }
                 },
                 Err(e) => {
-                    return LoadResult {
-                        settings: [
-                            PlayerSettings::default_for_slot(1, vigem_ok),
-                            PlayerSettings::default_for_slot(2, vigem_ok),
-                        ],
-                        notice: Some(format!(
+                    return LoadResult::defaults(
+                        vigem_ok,
+                        Some(format!(
                             "Could not read legacy settings at {} ({e}); loaded defaults",
                             leg.display()
                         )),
-                    };
+                    );
                 }
             }
         }
     }
 
-    LoadResult {
-        settings: [
-            PlayerSettings::default_for_slot(1, vigem_ok),
-            PlayerSettings::default_for_slot(2, vigem_ok),
-        ],
-        notice: None,
-    }
+    LoadResult::defaults(vigem_ok, None)
 }
 
 pub fn load_paired_devices(config_dir: &Path) -> HashMap<String, PairedDeviceRecord> {
@@ -434,7 +570,7 @@ pub fn save_paired_devices(
 }
 
 enum PersistJob {
-    Settings(Box<[PlayerSettings; 2]>),
+    Settings(Box<PersistedSettings>),
     Devices(HashMap<String, PairedDeviceRecord>),
     Flush(tokio::sync::oneshot::Sender<()>),
 }
@@ -455,13 +591,13 @@ impl ConfigWriter {
 
         tokio::spawn(async move {
             while let Some(job) = rx.recv().await {
-                let mut latest_settings = None;
+                let mut latest_settings: Option<PersistedSettings> = None;
                 let mut latest_devices = None;
                 let mut flushes = Vec::new();
 
                 let push =
                     |j: PersistJob,
-                     ls: &mut Option<[PlayerSettings; 2]>,
+                     ls: &mut Option<PersistedSettings>,
                      ld: &mut Option<HashMap<String, PairedDeviceRecord>>,
                      fl: &mut Vec<tokio::sync::oneshot::Sender<()>>| match j {
                         PersistJob::Settings(s) => *ls = Some(*s),
@@ -479,14 +615,10 @@ impl ConfigWriter {
                     );
                 }
 
-                if let Some(settings) = latest_settings {
+                if let Some(payload) = latest_settings {
                     let dir = config_dir.clone();
                     let err_ref = err_clone.clone();
                     let res = tokio::task::spawn_blocking(move || {
-                        let payload = PersistedSettings {
-                            schema_version: SETTINGS_SCHEMA_VERSION,
-                            players: settings,
-                        };
                         let json = serde_json::to_vec_pretty(&payload)
                             .map_err(|e| format!("Failed to serialize settings: {e}"))?;
                         atomic_write_file(&settings_path_in(&dir), &json, false)
@@ -517,8 +649,18 @@ impl ConfigWriter {
         Self { tx, last_error }
     }
 
-    pub fn save_settings(&self, settings: [PlayerSettings; 2]) {
-        let _ = self.tx.send(PersistJob::Settings(Box::new(settings)));
+    pub fn save_persisted(&self, payload: PersistedSettings) {
+        let _ = self.tx.send(PersistJob::Settings(Box::new(payload)));
+    }
+
+    pub fn save_settings(&self, settings: [PlayerSettings; MAX_PLAYERS]) {
+        self.save_persisted(PersistedSettings {
+            schema_version: SETTINGS_SCHEMA_VERSION,
+            players: settings,
+            active_profile: default_active_profile(),
+            custom_profiles: Vec::new(),
+            desktop: DesktopPreferences::default(),
+        });
     }
 
     pub fn save_devices(&self, devices: HashMap<String, PairedDeviceRecord>) {
@@ -557,6 +699,10 @@ mod tests {
         let mut s = PlayerSettings::default_for_slot(1, true);
         assert!(s.validate().is_ok());
 
+        for mode in ["xbox", "ds4", "keyboard", "disabled"] {
+            s.output_mode = mode.into();
+            assert!(s.validate().is_ok(), "mode {mode} should be valid");
+        }
         s.output_mode = "bluetooth".into();
         assert!(s.validate().is_err());
         s.output_mode = "keyboard".into();
@@ -567,18 +713,31 @@ mod tests {
         assert!(s.validate().is_err());
         s.deadzone = 0.25;
 
+        s.right_deadzone = 0.60;
+        assert!(s.validate().is_err());
+        s.right_deadzone = 0.15;
+
+        s.trigger_threshold = 2;
+        assert!(s.validate().is_err());
+        s.trigger_threshold = 90;
+
+        s.rumble_intensity = 1.5;
+        assert!(s.validate().is_err());
+        s.rumble_intensity = 0.75;
+
         s.key_map.a = "<img src=x onerror=alert(1)>".into();
         assert!(s.validate().is_err());
-        s.key_map.a = "".into(); // explicit unbound allowed
+        s.key_map.a = "".into();
         assert!(s.validate().is_ok());
     }
 
     #[test]
-    fn migrates_legacy_settings_and_preserves_original() {
+    fn migrates_legacy_2p_settings_to_4p_schema_v3_and_preserves_original() {
         let dir = temp_dir("migrate");
         let legacy_dir = temp_dir("legacy");
         let legacy_file = legacy_dir.join("dualpad_settings.json");
         let legacy_json = serde_json::json!({
+            "schemaVersion": 2,
             "players": [
                 {
                     "outputMode": "keyboard",
@@ -600,9 +759,12 @@ mod tests {
         std::fs::write(&legacy_file, &raw).unwrap();
 
         let loaded = load_settings_with_migration(&dir, Some(&legacy_file), true);
+        assert_eq!(loaded.settings.len(), 4);
         assert_eq!(loaded.settings[0].style, "xbox");
         assert!((loaded.settings[0].deadzone - 0.22).abs() < 0.001);
         assert!(!loaded.settings[0].rumble_enabled);
+        assert_eq!(loaded.settings[2].key_map, KeyMap::player3_default());
+        assert_eq!(loaded.settings[3].key_map, KeyMap::player4_default());
         assert!(settings_path_in(&dir).exists());
         assert!(legacy_file.exists());
         assert_eq!(std::fs::read_to_string(&legacy_file).unwrap(), raw);
@@ -620,6 +782,7 @@ mod tests {
 
         let loaded = load_settings_with_migration(&dir, None, false);
         assert_eq!(loaded.settings[0].output_mode, "keyboard");
+        assert_eq!(loaded.settings[3].output_mode, "keyboard");
         assert!(path.with_extension("json.corrupt").exists());
         assert!(loaded.notice.unwrap().contains("Corrupt settings"));
 
@@ -629,8 +792,8 @@ mod tests {
     #[test]
     fn resolve_apk_path_discovers_extracted_package_layout_without_env() {
         let root = temp_dir("pkg-layout");
-        let win_dir = root.join("DualPad-v1.1.0").join("windows");
-        let android_dir = root.join("DualPad-v1.1.0").join("android");
+        let win_dir = root.join("DualPad-v1.2.0-beta.1").join("windows");
+        let android_dir = root.join("DualPad-v1.2.0-beta.1").join("android");
         let unrelated_cwd = root.join("unrelated-cwd");
         std::fs::create_dir_all(&win_dir).unwrap();
         std::fs::create_dir_all(&android_dir).unwrap();
@@ -639,14 +802,12 @@ mod tests {
         let fake_exe = win_dir.join("dualpad-pc.exe");
         std::fs::write(&fake_exe, b"exe").unwrap();
 
-        // Unsigned APK must NOT be auto-selected without DUALPAD_APK_PATH override.
-        let unsigned_apk = android_dir.join("DualPad-v1.1.0-unsigned.apk");
+        let unsigned_apk = android_dir.join("DualPad-v1.2.0-beta.1-unsigned.apk");
         std::fs::write(&unsigned_apk, b"unsigned").unwrap();
         assert_eq!(
             resolve_apk_path_from(None, Some(&fake_exe), Some(&unrelated_cwd)),
             None
         );
-        // Explicit env override still works for testing/custom paths.
         assert_eq!(
             resolve_apk_path_from(
                 Some(unsigned_apk.to_str().unwrap()),
@@ -656,7 +817,6 @@ mod tests {
             Some(unsigned_apk.clone())
         );
 
-        // Testing package DualPad.apk in sibling android/ directory is discovered automatically.
         let testing_apk = android_dir.join("DualPad.apk");
         std::fs::write(&testing_apk, b"dev-signed-apk").unwrap();
         assert_eq!(
@@ -664,9 +824,8 @@ mod tests {
             Some(testing_apk.clone())
         );
 
-        // Versioned dev-signed APK name also works if DualPad.apk is absent.
         std::fs::remove_file(&testing_apk).unwrap();
-        let ver_apk = android_dir.join("DualPad-v1.1.0-dev-signed.apk");
+        let ver_apk = android_dir.join("DualPad-v1.2.0-dev-signed.apk");
         std::fs::write(&ver_apk, b"dev-signed-ver").unwrap();
         assert_eq!(
             resolve_apk_path_from(None, Some(&fake_exe), Some(&unrelated_cwd)),
@@ -682,7 +841,6 @@ mod tests {
         let legacy_dir = temp_dir("legacy-v10-min");
         let legacy_file = legacy_dir.join("dualpad_settings.json");
 
-        // v1.0 schema omits schemaVersion and l3/r3 fields.
         let legacy_raw = r#"{
           "players": [
             {
@@ -715,11 +873,11 @@ mod tests {
         let loaded = load_settings_with_migration(&dir, Some(&legacy_file), true);
         assert_eq!(loaded.settings[0].key_map.l3, "");
         assert_eq!(loaded.settings[0].key_map.r3, "");
+        assert_eq!(loaded.settings[0].key_map.rs_up, "");
         assert_eq!(loaded.settings[0].style, "xbox");
         assert!(loaded.notice.unwrap().contains("Migrated legacy"));
         assert_eq!(std::fs::read_to_string(&legacy_file).unwrap(), legacy_raw);
 
-        // Corrupt legacy file surfaces an explicit notice and stays untouched.
         let dir2 = temp_dir("mig-v10-bad");
         std::fs::write(&legacy_file, "{bad legacy json").unwrap();
         let bad = load_settings_with_migration(&dir2, Some(&legacy_file), false);

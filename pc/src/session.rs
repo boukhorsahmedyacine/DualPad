@@ -1,10 +1,24 @@
 use crate::config::{
-    load_paired_devices, load_settings_with_migration, ConfigWriter, PairedDeviceRecord,
-    PlayerSettings,
+    load_paired_devices, load_settings_with_migration, ConfigWriter, DesktopPreferences,
+    PairedDeviceRecord, PersistedSettings, PlayerSettings, SETTINGS_SCHEMA_VERSION,
 };
 use crate::deadzone::apply_radial_deadzone;
-use crate::keyboard::{CompiledKeyMap, KeyboardBackend, SharedKeyboardState};
+use crate::desktop::{create_default_startup_manager, StartupManager, StartupStatus};
+use crate::devices::{
+    create_default_scanner, CachedDeviceScanner, DeviceScanSnapshot, DeviceScanner,
+};
+use crate::diagnostics::DiagnosticsLog;
+use crate::driver_setup::{
+    create_default_driver_setup, DriverDiagnostic, DriverInstallOutcome, DriverSetupBackend,
+};
+use crate::keyboard::{
+    detect_keymap_conflicts, CompiledKeyMap, KeyMap, KeyboardBackend, SharedKeyboardState,
+};
 use crate::network::get_network_interfaces;
+use crate::profiles::{
+    all_profiles, find_profile, is_built_in_id, parse_import_profile, GameProfile,
+    MAX_CUSTOM_PROFILES,
+};
 use crate::protocol::{
     decode_disconnect, decode_input_report, decode_ping, decode_style_update,
     encode_disconnect_notice, encode_pair_ack, encode_pong, encode_status_event, format_qr_uri,
@@ -17,7 +31,10 @@ use crate::protocol::{
     PONG_FLAG_INPUT_STALE, PONG_FLAG_XBOX_READY, STATUS_FLAG_RUMBLE_VALID,
     STATUS_FLAG_SLOT_CHANGED, STATUS_FLAG_STYLE_CHANGED, STYLE_PS, STYLE_UNCHANGED, STYLE_XBOX,
 };
-use crate::vigem::{ControllerReadyState, DriverState, GamepadOutput, GamepadReport};
+use crate::vigem::{
+    ControllerReadyState, DriverState, GamepadOutput, GamepadReport, VirtualControllerKind,
+};
+use crate::MAX_PLAYERS;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -27,7 +44,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
 use tokio::net::UdpSocket;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, Notify};
 
 pub const DEFAULT_INPUT_FRESHNESS_TIMEOUT: Duration = Duration::from_millis(300);
 pub const DEFAULT_SESSION_TIMEOUT: Duration = Duration::from_secs(10);
@@ -39,9 +56,9 @@ pub const PENDING_APPROVAL_TTL: Duration = Duration::from_secs(60);
 pub const APPROVED_CACHE_TTL: Duration = Duration::from_secs(15);
 pub const RATE_LIMIT_WINDOW: Duration = Duration::from_secs(60);
 pub const RATE_LIMIT_MAX_ATTEMPTS: usize = 10;
-pub const MAX_QR_INVITES: usize = 8;
-pub const MAX_PENDING_APPROVALS: usize = 8;
-pub const MAX_APPROVED_CACHE: usize = 16;
+pub const MAX_QR_INVITES: usize = 12;
+pub const MAX_PENDING_APPROVALS: usize = 12;
+pub const MAX_APPROVED_CACHE: usize = 32;
 pub const MAX_MANUAL_FAILURES: u32 = 5;
 pub const APK_SHARE_DURATION: Duration = Duration::from_secs(600);
 
@@ -72,21 +89,34 @@ fn random_manual_code() -> String {
     format!("{n:06}")
 }
 
+fn is_virtual_mode(mode: &str) -> bool {
+    mode == "xbox" || mode == "ds4"
+}
+
+fn mode_to_kind(mode: &str) -> Option<VirtualControllerKind> {
+    VirtualControllerKind::from_mode_str(mode)
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlayerSnapshot {
-    pub slot: usize, // 1 or 2
+    pub slot: usize, // 1..=MAX_PLAYERS
     pub connected: bool,
     pub connection_state: String,
     pub device_id: String,
     pub device_name: String,
     pub addr: String,
     pub virtual_plugged: bool,
+    pub controller_kind: Option<String>,
+    pub xinput_user_index: Option<u32>,
     pub controller_state: String,
     pub input_stale: bool,
     pub packets_per_sec: u32,
+    pub accepted_packets: u64,
+    pub rejected_packets: u64,
     pub dup_packets: u64,
     pub ooo_packets: u64,
+    pub queue_overflow_drops: u64,
     pub rumble_active: bool,
     pub last_error: Option<String>,
     pub settings: PlayerSettings,
@@ -170,6 +200,8 @@ struct PlayerSlot {
     connection_state: String,
     packets_this_sec: u32,
     packets_per_sec: u32,
+    accepted_packets: u64,
+    rejected_packets: u64,
     dup_packets: u64,
     ooo_packets: u64,
     rumble_active: bool,
@@ -194,6 +226,8 @@ impl PlayerSlot {
             connection_state: "waiting".to_string(),
             packets_this_sec: 0,
             packets_per_sec: 0,
+            accepted_packets: 0,
+            rejected_packets: 0,
             dup_packets: 0,
             ooo_packets: 0,
             rumble_active: false,
@@ -252,17 +286,27 @@ struct PairingStore {
     system_notice: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlayerSettingsPatch {
     pub output_mode: Option<String>,
     pub style: Option<String>,
     pub deadzone: Option<f32>,
+    pub right_deadzone: Option<f32>,
+    pub trigger_threshold: Option<u8>,
     pub rumble_enabled: Option<bool>,
-    pub key_map: Option<crate::keyboard::KeyMap>,
+    pub rumble_intensity: Option<f32>,
+    pub key_map: Option<KeyMap>,
 }
 
-/// Shared application state.
+enum ReconcileAction {
+    None,
+    Plug(u64, VirtualControllerKind),
+    Replace(u64, VirtualControllerKind),
+    Unplug(u64),
+}
+
+/// Shared application state (4 players, Xbox 360 + DualShock 4 + Keyboard + Disabled).
 /// Lock order invariant: `slots` -> `keyboard` -> `pairing`.
 /// NEVER hold any mutex across `vigem.*` calls, network sends, or disk I/O.
 pub struct AppState {
@@ -276,15 +320,22 @@ pub struct AppState {
     pub session_timeout: Duration,
     pub vigem: Arc<dyn GamepadOutput>,
     pub config_writer: ConfigWriter,
-    slots: Mutex<[PlayerSlot; 2]>,
+    pub diagnostics: DiagnosticsLog,
+    slots: Mutex<[PlayerSlot; MAX_PLAYERS]>,
     keyboard: Mutex<SharedKeyboardState>,
     pairing: Mutex<PairingStore>,
+    meta: Mutex<(String, Vec<GameProfile>, DesktopPreferences)>,
+    device_scanner: RwLock<Arc<CachedDeviceScanner>>,
+    driver_setup: RwLock<Arc<dyn DriverSetupBackend>>,
+    startup_mgr: RwLock<Arc<dyn StartupManager>>,
     pub selected_ip: RwLock<String>,
     cached_active_ip: RwLock<String>,
     apk_sha256: RwLock<Option<String>>,
     apk_share_until: RwLock<Option<Instant>>,
     pub udp_socket: Arc<UdpSocket>,
     pub ws_tx: broadcast::Sender<String>,
+    pub shutdown_notify: Arc<Notify>,
+    self_weak: std::sync::OnceLock<std::sync::Weak<AppState>>,
     shutdown_flag: std::sync::atomic::AtomicBool,
 }
 
@@ -305,8 +356,20 @@ impl AppState {
         let loaded =
             load_settings_with_migration(&config_dir, legacy_settings.as_deref(), vigem_ok);
         let devices = load_paired_devices(&config_dir);
+        let diagnostics = DiagnosticsLog::new(Some(&config_dir));
+        diagnostics.info(
+            "core",
+            &format!(
+                "DualPad v{} started (maxPlayers={MAX_PLAYERS}, vigemAvailable={vigem_ok})",
+                env!("CARGO_PKG_VERSION")
+            ),
+        );
+        if let Some(ref n) = loaded.notice {
+            diagnostics.info("config", n);
+        }
+
         let config_writer = ConfigWriter::spawn(config_dir.clone());
-        let (ws_tx, _) = broadcast::channel::<String>(64);
+        let (ws_tx, _) = broadcast::channel::<String>(128);
         let admin_token = hex::encode(random_bytes::<32>());
         let initial_ip = get_network_interfaces()
             .first()
@@ -317,6 +380,13 @@ impl AppState {
             .filter(|p| p.is_file())
             .and_then(|p| crate::network::file_sha256_hex(p).ok());
         let rt_handle = tokio::runtime::Handle::try_current().ok();
+        let scanner = Arc::new(CachedDeviceScanner::new(
+            create_default_scanner(),
+            Duration::from_secs(2),
+        ));
+
+        let slots_arr: [PlayerSlot; MAX_PLAYERS] =
+            std::array::from_fn(|i| PlayerSlot::new(loaded.settings[i].clone()));
 
         let state = Arc::new(Self {
             http_port,
@@ -329,10 +399,8 @@ impl AppState {
             session_timeout: DEFAULT_SESSION_TIMEOUT,
             vigem: vigem.clone(),
             config_writer,
-            slots: Mutex::new([
-                PlayerSlot::new(loaded.settings[0].clone()),
-                PlayerSlot::new(loaded.settings[1].clone()),
-            ]),
+            diagnostics,
+            slots: Mutex::new(slots_arr),
             keyboard: Mutex::new(SharedKeyboardState::new(kb_backend)),
             pairing: Mutex::new(PairingStore {
                 qr_invites: HashMap::new(),
@@ -344,17 +412,27 @@ impl AppState {
                 legacy_client_warning: None,
                 system_notice: loaded.notice,
             }),
+            meta: Mutex::new((
+                loaded.active_profile,
+                loaded.custom_profiles,
+                loaded.desktop,
+            )),
+            device_scanner: RwLock::new(scanner),
+            driver_setup: RwLock::new(create_default_driver_setup()),
+            startup_mgr: RwLock::new(create_default_startup_manager()),
             selected_ip: RwLock::new(String::new()),
             cached_active_ip: RwLock::new(initial_ip),
             apk_sha256: RwLock::new(initial_sha256),
             apk_share_until: RwLock::new(None),
             udp_socket,
             ws_tx,
+            shutdown_notify: Arc::new(Notify::new()),
+            self_weak: std::sync::OnceLock::new(),
             shutdown_flag: std::sync::atomic::AtomicBool::new(false),
         });
+        let _ = state.self_weak.set(Arc::downgrade(&state));
 
         let rt_handle_ctrl = rt_handle.clone();
-        // Wire driver callbacks using the captured Tokio Handle so OS rumble threads can spawn tasks.
         let st_rumble = Arc::downgrade(&state);
         vigem.set_rumble_callback(Arc::new(move |slot_idx, large, small| {
             if let Some(st) = st_rumble.upgrade() {
@@ -371,13 +449,15 @@ impl AppState {
             if let Some(st) = st_ctrl.upgrade() {
                 let stop_notify = {
                     let mut g = st.slots.lock().unwrap();
-                    if slot_idx < 2 {
+                    if slot_idx < MAX_PLAYERS {
                         let lost = matches!(
                             cstate,
                             ControllerReadyState::Unplugged | ControllerReadyState::Error(_)
                         );
                         if let ControllerReadyState::Error(ref msg) = cstate {
                             g[slot_idx].last_error = Some(msg.clone());
+                            st.diagnostics
+                                .error("vigem", &format!("P{}: {msg}", slot_idx + 1));
                         }
                         g[slot_idx].controller_state = cstate;
                         if lost
@@ -423,6 +503,23 @@ impl AppState {
         }));
 
         state
+    }
+
+    pub fn set_device_scanner(&self, scanner: Arc<dyn DeviceScanner>) {
+        *self.device_scanner.write().unwrap() =
+            Arc::new(CachedDeviceScanner::new(scanner, Duration::ZERO));
+    }
+
+    pub fn set_driver_setup(&self, backend: Arc<dyn DriverSetupBackend>) {
+        *self.driver_setup.write().unwrap() = backend;
+    }
+
+    pub fn set_startup_manager(&self, mgr: Arc<dyn StartupManager>) {
+        *self.startup_mgr.write().unwrap() = mgr;
+    }
+
+    pub fn request_shutdown(&self) {
+        self.shutdown_notify.notify_waiters();
     }
 
     pub fn refresh_active_ip(&self) -> (String, Vec<crate::network::NetInterface>) {
@@ -510,15 +607,18 @@ impl AppState {
             let hash = crate::network::file_sha256_hex(path)?;
             *self.apk_sha256.write().unwrap() = Some(hash);
             *self.apk_share_until.write().unwrap() = Some(Instant::now() + APK_SHARE_DURATION);
+            self.diagnostics
+                .info("apk", "Enabled LAN APK sharing (10 min)");
         } else {
             *self.apk_share_until.write().unwrap() = None;
+            self.diagnostics.info("apk", "Disabled LAN APK sharing");
         }
         self.broadcast_state();
         Ok(self.apk_share_status())
     }
 
     pub fn create_qr_invite(&self, pref_slot: u8) -> QrInviteResponse {
-        let clamped_slot = pref_slot.min(2);
+        let clamped_slot = pref_slot.min(MAX_PLAYERS as u8);
         let invite_id = random_u64();
         let secret = random_bytes::<32>();
         let expires_at = Instant::now() + QR_INVITE_TTL;
@@ -551,6 +651,10 @@ impl AppState {
         }
         let ip = self.active_ip();
         let qr_uri = format_qr_uri(&ip, self.udp_port, invite_id, &secret, clamped_slot);
+        self.diagnostics.info(
+            "pairing",
+            &format!("Issued single-use QR invite (prefSlot={clamped_slot})"),
+        );
         QrInviteResponse {
             invite_id: format!("{invite_id:016x}"),
             qr_uri,
@@ -570,6 +674,8 @@ impl AppState {
                 failures: 0,
             });
         }
+        self.diagnostics
+            .info("pairing", "Issued temporary manual pairing code (redacted)");
         ManualCodeResponse {
             code,
             host: self.active_ip(),
@@ -578,9 +684,9 @@ impl AppState {
         }
     }
 
-    pub fn snapshot_players(&self) -> [PlayerSnapshot; 2] {
+    pub fn snapshot_players(&self) -> [PlayerSnapshot; MAX_PLAYERS] {
         let guard = self.slots.lock().unwrap();
-        let make = |idx: usize| {
+        std::array::from_fn(|idx| {
             let slot = &guard[idx];
             let (connected, device_id, device_name, addr) = match &slot.session {
                 Some(s) => (
@@ -605,18 +711,25 @@ impl AppState {
                 device_name,
                 addr,
                 virtual_plugged: self.vigem.is_plugged(idx),
+                controller_kind: self
+                    .vigem
+                    .slot_kind(idx)
+                    .map(|k| k.as_mode_str().to_string()),
+                xinput_user_index: self.vigem.xinput_user_index(idx),
                 controller_state,
                 input_stale: slot.input_stale,
                 packets_per_sec: slot.packets_per_sec,
+                accepted_packets: slot.accepted_packets,
+                rejected_packets: slot.rejected_packets,
                 dup_packets: slot.dup_packets,
                 ooo_packets: slot.ooo_packets,
+                queue_overflow_drops: self.vigem.queue_overflow_drops(idx),
                 rumble_active: slot.rumble_active,
                 last_error: slot.last_error.clone(),
                 settings: slot.settings.clone(),
                 report: slot.report,
             }
-        };
-        [make(0), make(1)]
+        })
     }
 
     pub fn pending_approvals_view(&self) -> Vec<PendingApprovalView> {
@@ -637,12 +750,9 @@ impl AppState {
     }
 
     pub fn paired_devices_view(&self) -> Vec<PairedDeviceView> {
-        let active: [Option<[u8; 16]>; 2] = {
+        let active: [Option<[u8; 16]>; MAX_PLAYERS] = {
             let g = self.slots.lock().unwrap();
-            [
-                g[0].session.as_ref().map(|s| s.device_id),
-                g[1].session.as_ref().map(|s| s.device_id),
-            ]
+            std::array::from_fn(|i| g[i].session.as_ref().map(|s| s.device_id))
         };
         let p = self.pairing.lock().unwrap();
         let mut list: Vec<PairedDeviceView> = p
@@ -674,6 +784,149 @@ impl AppState {
         list
     }
 
+    pub fn list_profiles(&self) -> (String, Vec<GameProfile>) {
+        let m = self.meta.lock().unwrap();
+        (m.0.clone(), all_profiles(&m.1, self.vigem.is_available()))
+    }
+
+    pub fn driver_diagnostic(&self) -> DriverDiagnostic {
+        let (avail, reason) = match self.vigem.driver_state() {
+            DriverState::Ready => (true, None),
+            DriverState::Initializing => (true, Some("Initializing".to_string())),
+            DriverState::Unavailable(msg) => (false, Some(msg)),
+            DriverState::Error(msg) => (false, Some(msg)),
+        };
+        self.driver_setup
+            .read()
+            .unwrap()
+            .diagnose(avail, reason.as_deref())
+    }
+
+    fn annotate_windows_devices(&self, mut snap: DeviceScanSnapshot) -> DeviceScanSnapshot {
+        let mut xinput_to_port: [Option<u8>; 4] = [None; 4];
+        for idx in 0..MAX_PLAYERS {
+            if self.vigem.is_plugged(idx)
+                && self.vigem.slot_kind(idx) == Some(VirtualControllerKind::Xbox360)
+            {
+                if let Some(ui) = self.vigem.xinput_user_index(idx) {
+                    if (ui as usize) < xinput_to_port.len() {
+                        xinput_to_port[ui as usize] = Some((idx + 1) as u8);
+                    }
+                }
+            }
+        }
+        for dev in &mut snap.devices {
+            if let Some(ui) = dev.xinput_user_index {
+                if let Some(Some(port)) = xinput_to_port.get(ui as usize) {
+                    dev.dualpad_port = Some(*port);
+                    dev.origin = "virtual".to_string();
+                }
+            }
+        }
+        snap
+    }
+
+    pub fn scan_windows_devices(&self, force: bool) -> DeviceScanSnapshot {
+        let scanner = self.device_scanner.read().unwrap().clone();
+        self.annotate_windows_devices(scanner.scan_force(force))
+    }
+
+    pub fn cached_windows_devices(&self) -> DeviceScanSnapshot {
+        let scanner = self.device_scanner.read().unwrap().clone();
+        if let Some(snap) = scanner.latest_cached() {
+            return self.annotate_windows_devices(snap);
+        }
+        DeviceScanSnapshot {
+            supported: scanner.is_supported(),
+            platform: std::env::consts::OS.to_string(),
+            devices: Vec::new(),
+            last_refresh_epoch_ms: 0,
+            message: Some(if scanner.is_supported() {
+                "Device scan pending — click Refresh to scan Windows controllers.".to_string()
+            } else {
+                "Windows controller enumeration (XInput / SetupAPI / HID) is available on Windows hosts only."
+                    .to_string()
+            }),
+        }
+    }
+
+    pub fn trigger_async_device_scan(&self) {
+        let Some(weak) = self.self_weak.get().cloned() else {
+            return;
+        };
+        let scanner = self.device_scanner.read().unwrap().clone();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn_blocking(move || {
+                let _ = scanner.scan_force(true);
+                if let Some(st) = weak.upgrade() {
+                    st.broadcast_state();
+                }
+            });
+        }
+    }
+
+    pub fn open_joy_cpl(&self) -> Result<(), String> {
+        let scanner = self.device_scanner.read().unwrap().clone();
+        scanner.open_joy_cpl()
+    }
+
+    pub fn desktop_settings(&self) -> (DesktopPreferences, StartupStatus) {
+        let prefs = self.meta.lock().unwrap().2.clone();
+        let st = self.startup_mgr.read().unwrap().status();
+        (prefs, st)
+    }
+
+    pub fn set_desktop_settings(
+        &self,
+        start_with_windows: Option<bool>,
+        start_minimized: Option<bool>,
+        driver_prompt_dismissed: Option<bool>,
+    ) -> Result<(DesktopPreferences, StartupStatus), String> {
+        let (want_startup, want_min, want_dismiss) = {
+            let m = self.meta.lock().unwrap();
+            (
+                start_with_windows.unwrap_or(m.2.start_with_windows),
+                start_minimized.unwrap_or(m.2.start_minimized),
+                driver_prompt_dismissed.unwrap_or(m.2.driver_prompt_dismissed),
+            )
+        };
+        let startup_mgr = self.startup_mgr.read().unwrap().clone();
+        let st = if start_with_windows.is_some() || start_minimized.is_some() {
+            if want_startup || startup_mgr.status().enabled {
+                startup_mgr.set_enabled(want_startup, want_min)?
+            } else {
+                startup_mgr.status()
+            }
+        } else {
+            startup_mgr.status()
+        };
+
+        let prefs = {
+            let mut m = self.meta.lock().unwrap();
+            m.2.start_with_windows = want_startup && st.supported;
+            m.2.start_minimized = want_min;
+            m.2.driver_prompt_dismissed = want_dismiss;
+            m.2.clone()
+        };
+        {
+            let g = self.slots.lock().unwrap();
+            self.persist_settings_snapshot(&g);
+        }
+        self.broadcast_state();
+        Ok((prefs, st))
+    }
+
+    pub fn install_vigem_with_consent(
+        &self,
+        consent: bool,
+    ) -> Result<DriverInstallOutcome, String> {
+        let backend = self.driver_setup.read().unwrap().clone();
+        let outcome = backend.install_with_consent(consent)?;
+        self.diagnostics.info("driver", &outcome.message);
+        self.broadcast_state();
+        Ok(outcome)
+    }
+
     fn clear_rumble_state(slot: &mut PlayerSlot) {
         slot.rumble_active = false;
         slot.game_rumble_large = 0;
@@ -686,7 +939,7 @@ impl AppState {
         let (driver_available, driver_status, driver_error) = match self.vigem.driver_state() {
             DriverState::Ready => (
                 true,
-                "ViGEmBus Active (Xbox 360 Mode Ready)".to_string(),
+                "ViGEmBus Active (Xbox 360 & DualShock 4 Ready)".to_string(),
                 None,
             ),
             DriverState::Initializing => (true, "ViGEmBus Initializing...".to_string(), None),
@@ -697,18 +950,36 @@ impl AppState {
             let p = self.pairing.lock().unwrap();
             (p.legacy_client_warning.clone(), p.system_notice.clone())
         };
+        let (active_profile, profiles) = self.list_profiles();
+        let (desktop_prefs, startup) = self.desktop_settings();
+        let conflicts = {
+            let g = self.slots.lock().unwrap();
+            let refs: [&KeyMap; MAX_PLAYERS] = std::array::from_fn(|i| &g[i].settings.key_map);
+            detect_keymap_conflicts(&refs)
+        };
+        let diag_recent = self.diagnostics.recent(100);
         serde_json::json!({
+            "app": "DualPad",
             "version": env!("CARGO_PKG_VERSION"),
+            "maxPlayers": MAX_PLAYERS,
             "vigemAvailable": driver_available,
             "vigemStatus": driver_status,
             "driverError": driver_error,
+            "driverDiagnostic": self.driver_diagnostic(),
             "legacyClientWarning": legacy_warning,
             "systemNotice": notice,
             "settingsSaveError": self.config_writer.last_error(),
+            "activeProfile": active_profile,
+            "profiles": profiles,
+            "keymapConflicts": conflicts,
+            "desktop": desktop_prefs,
+            "startup": startup,
             "players": self.snapshot_players(),
             "pendingApprovals": self.pending_approvals_view(),
             "pairedDevices": self.paired_devices_view(),
             "apkShare": self.apk_share_status(),
+            "windowsDevices": self.cached_windows_devices(),
+            "diagnosticsCount": diag_recent.len(),
         })
     }
 
@@ -724,9 +995,18 @@ impl AppState {
         let _ = self.ws_tx.send(msg);
     }
 
-    fn persist_settings_snapshot(&self, guard: &[PlayerSlot; 2]) {
-        self.config_writer
-            .save_settings([guard[0].settings.clone(), guard[1].settings.clone()]);
+    fn persist_settings_snapshot(&self, guard: &[PlayerSlot; MAX_PLAYERS]) {
+        let (active_profile, custom_profiles, desktop) = {
+            let m = self.meta.lock().unwrap();
+            (m.0.clone(), m.1.clone(), m.2.clone())
+        };
+        self.config_writer.save_persisted(PersistedSettings {
+            schema_version: SETTINGS_SCHEMA_VERSION,
+            players: std::array::from_fn(|i| guard[i].settings.clone()),
+            active_profile,
+            custom_profiles,
+            desktop,
+        });
     }
 
     fn persist_devices_snapshot(&self) {
@@ -763,6 +1043,28 @@ impl AppState {
         p.approved_cache.retain(|e| &e.device_id != device_id);
     }
 
+    fn apply_reconcile_action(&self, idx: usize, action: ReconcileAction) {
+        match action {
+            ReconcileAction::None => {}
+            ReconcileAction::Unplug(gen) => {
+                if let Err(e) = self.vigem.unplug_generation(idx, gen) {
+                    self.set_slot_error(idx, e);
+                }
+            }
+            ReconcileAction::Plug(gen, kind) => {
+                let _ = self.vigem.begin_generation(idx, gen);
+                if let Err(e) = self.vigem.plug_in_kind(idx, kind) {
+                    self.set_slot_error(idx, e);
+                }
+            }
+            ReconcileAction::Replace(gen, kind) => {
+                if let Err(e) = self.vigem.replace_controller(idx, gen, kind) {
+                    self.set_slot_error(idx, e);
+                }
+            }
+        }
+    }
+
     #[allow(clippy::type_complexity)]
     pub fn apply_player_patch(
         &self,
@@ -776,12 +1078,33 @@ impl AppState {
         ),
         String,
     > {
-        if slot != 1 && slot != 2 {
-            return Err("Slot must be 1 or 2".to_string());
+        let (notify, action) = self.apply_player_patch_v2(slot, patch)?;
+        match action {
+            ReconcileAction::Plug(gen, _) | ReconcileAction::Replace(gen, _) => {
+                Ok((notify, Some(gen), None))
+            }
+            ReconcileAction::Unplug(gen) => Ok((notify, None, Some(gen))),
+            ReconcileAction::None => Ok((notify, None, None)),
+        }
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn apply_player_patch_v2(
+        &self,
+        slot: usize,
+        patch: PlayerSettingsPatch,
+    ) -> Result<
+        (
+            Option<(SocketAddr, [u8; crate::protocol::STATUS_EVENT_LEN])>,
+            ReconcileAction,
+        ),
+        String,
+    > {
+        if !(1..=MAX_PLAYERS).contains(&slot) {
+            return Err(format!("Slot must be 1..={MAX_PLAYERS}"));
         }
         let idx = slot - 1;
-        let mut need_unplug: Option<u64> = None;
-        let mut need_plug: Option<u64> = None;
+        let mut reconcile = ReconcileAction::None;
         let mut style_notify: Option<(SocketAddr, [u8; crate::protocol::STATUS_EVENT_LEN])> = None;
 
         {
@@ -790,8 +1113,11 @@ impl AppState {
             let mut candidate = p.settings.clone();
 
             if let Some(mode) = patch.output_mode {
-                if mode == "xbox" && !self.vigem.is_available() {
-                    return Err("Xbox 360 mode requires ViGEmBus driver on Windows".to_string());
+                if is_virtual_mode(&mode) && !self.vigem.is_available() {
+                    return Err(
+                        "Xbox 360 / DualShock 4 emulation requires ViGEmBus driver on Windows"
+                            .to_string(),
+                    );
                 }
                 candidate.output_mode = mode;
             }
@@ -801,8 +1127,17 @@ impl AppState {
             if let Some(dz) = patch.deadzone {
                 candidate.deadzone = dz;
             }
+            if let Some(rdz) = patch.right_deadzone {
+                candidate.right_deadzone = rdz;
+            }
+            if let Some(tt) = patch.trigger_threshold {
+                candidate.trigger_threshold = tt;
+            }
             if let Some(rumble) = patch.rumble_enabled {
                 candidate.rumble_enabled = rumble;
+            }
+            if let Some(ri) = patch.rumble_intensity {
+                candidate.rumble_intensity = ri;
             }
             if let Some(km) = patch.key_map {
                 candidate.key_map = km;
@@ -814,8 +1149,10 @@ impl AppState {
             let style_changed = candidate.style != p.settings.style;
             let map_changed = candidate.key_map != p.settings.key_map;
             let rumble_disabled = p.settings.rumble_enabled && !candidate.rumble_enabled;
-            let switched_to_keyboard = mode_changed && candidate.output_mode == "keyboard";
-            let stop_rumble = rumble_disabled || switched_to_keyboard;
+            let switched_non_virtual = mode_changed && !is_virtual_mode(&candidate.output_mode);
+            let stop_rumble = rumble_disabled
+                || switched_non_virtual
+                || (mode_changed && is_virtual_mode(&candidate.output_mode));
 
             if mode_changed || map_changed {
                 if let Ok(mut kb) = self.keyboard.lock() {
@@ -823,12 +1160,16 @@ impl AppState {
                 }
             }
             if mode_changed {
+                let was_virtual = mode_to_kind(&p.settings.output_mode);
+                let next_virtual = mode_to_kind(&candidate.output_mode);
                 p.output_gen = p.output_gen.wrapping_add(1);
-                if candidate.output_mode == "xbox" && p.session.is_some() {
-                    need_plug = Some(p.output_gen);
-                } else if candidate.output_mode == "keyboard" {
-                    need_unplug = Some(p.output_gen);
-                }
+                p.report = GamepadReport::default();
+                reconcile = match (p.session.is_some(), was_virtual, next_virtual) {
+                    (true, Some(_), Some(new_k)) => ReconcileAction::Replace(p.output_gen, new_k),
+                    (true, None, Some(new_k)) => ReconcileAction::Plug(p.output_gen, new_k),
+                    (_, Some(_), None) | (false, _, _) => ReconcileAction::Unplug(p.output_gen),
+                    _ => ReconcileAction::None,
+                };
             }
 
             p.compiled_map = candidate.key_map.compile();
@@ -874,7 +1215,7 @@ impl AppState {
             self.persist_settings_snapshot(&guard);
         }
 
-        Ok((style_notify, need_plug, need_unplug))
+        Ok((style_notify, reconcile))
     }
 
     pub async fn update_player(
@@ -882,37 +1223,186 @@ impl AppState {
         slot: usize,
         patch: PlayerSettingsPatch,
     ) -> Result<(), String> {
-        let (notify, need_plug, need_unplug) = self.apply_player_patch(slot, patch)?;
+        let (notify, action) = self.apply_player_patch_v2(slot, patch)?;
         let idx = slot - 1;
-        if let Some(gen) = need_unplug {
-            if let Err(e) = self.vigem.unplug_generation(idx, gen) {
-                self.set_slot_error(idx, e);
-            }
-        } else if let Some(gen) = need_plug {
-            let _ = self.vigem.begin_generation(idx, gen);
-            if let Err(e) = self.vigem.plug_in(idx) {
-                self.set_slot_error(idx, e);
-            }
-        }
+        let force_scan = !matches!(action, ReconcileAction::None);
+        self.apply_reconcile_action(idx, action);
         if let Some((addr, pkt)) = notify {
             let _ = self.udp_socket.send_to(&pkt, addr).await;
+        }
+        if force_scan {
+            self.trigger_async_device_scan();
         }
         self.broadcast_state();
         Ok(())
     }
 
+    pub async fn apply_profile(&self, profile_id: &str) -> Result<GameProfile, String> {
+        let vigem_ok = self.vigem.is_available();
+        let profile = {
+            let m = self.meta.lock().unwrap();
+            find_profile(profile_id, &m.1, vigem_ok)
+                .ok_or_else(|| format!("Profile '{profile_id}' not found"))?
+        };
+        profile.validate()?;
+
+        let mut clamped_any = false;
+        let (notifies, actions) = {
+            let mut g = self.slots.lock().unwrap();
+            if let Ok(mut kb) = self.keyboard.lock() {
+                let _ = kb.release_all();
+            }
+            let mut notifies = Vec::new();
+            let mut actions: [ReconcileAction; MAX_PLAYERS] =
+                std::array::from_fn(|_| ReconcileAction::None);
+            for (idx, p) in g.iter_mut().enumerate() {
+                let mut next = profile.players[idx].clone();
+                if !vigem_ok && is_virtual_mode(&next.output_mode) {
+                    next.output_mode = "keyboard".to_string();
+                    clamped_any = true;
+                }
+                let old_kind = mode_to_kind(&p.settings.output_mode);
+                let new_kind = mode_to_kind(&next.output_mode);
+                p.output_gen = p.output_gen.wrapping_add(1);
+                p.report = GamepadReport::default();
+                Self::clear_rumble_state(p);
+                actions[idx] = match (p.session.is_some(), old_kind, new_kind) {
+                    (true, Some(ok), Some(nk)) if ok != nk => {
+                        ReconcileAction::Replace(p.output_gen, nk)
+                    }
+                    (true, _, Some(nk)) => ReconcileAction::Plug(p.output_gen, nk),
+                    (_, Some(_), None) | (false, _, _) => ReconcileAction::Unplug(p.output_gen),
+                    _ => ReconcileAction::None,
+                };
+                p.compiled_map = next.key_map.compile();
+                let style_changed = p.settings.style != next.style;
+                p.settings = next;
+                if let Some(s) = p.session.as_mut() {
+                    s.server_seq = s.server_seq.wrapping_add(1);
+                    let style_byte = if style_changed {
+                        if p.settings.style == "xbox" {
+                            STYLE_XBOX
+                        } else {
+                            STYLE_PS
+                        }
+                    } else {
+                        STYLE_UNCHANGED
+                    };
+                    let mut flags = STATUS_FLAG_RUMBLE_VALID;
+                    if style_changed {
+                        flags |= STATUS_FLAG_STYLE_CHANGED;
+                    }
+                    let pkt = encode_status_event(
+                        &StatusEventPacket {
+                            session_id: s.session_id,
+                            server_seq: s.server_seq,
+                            assigned_slot: (idx + 1) as u8,
+                            large_motor: 0,
+                            small_motor: 0,
+                            style_update: style_byte,
+                            event_flags: flags,
+                        },
+                        &s.session_key,
+                    );
+                    notifies.push((s.addr, pkt));
+                }
+            }
+            {
+                let mut m = self.meta.lock().unwrap();
+                m.0 = profile.id.clone();
+            }
+            self.persist_settings_snapshot(&g);
+            (notifies, actions)
+        };
+
+        for (idx, act) in actions.into_iter().enumerate() {
+            self.apply_reconcile_action(idx, act);
+        }
+        for (addr, pkt) in notifies {
+            let _ = self.udp_socket.send_to(&pkt, addr).await;
+        }
+        if clamped_any {
+            let mut p = self.pairing.lock().unwrap();
+            p.system_notice = Some(format!(
+                "Activated profile '{}' in Keyboard fallback mode because ViGEmBus is unavailable on this host.",
+                profile.name
+            ));
+        }
+        self.diagnostics
+            .info("profile", &format!("Activated profile '{}'", profile.id));
+        self.trigger_async_device_scan();
+        self.broadcast_state();
+        Ok(profile)
+    }
+
+    pub fn save_custom_profile(&self, mut profile: GameProfile) -> Result<GameProfile, String> {
+        profile.built_in = false;
+        if is_built_in_id(&profile.id) {
+            return Err("Cannot overwrite built-in profile".to_string());
+        }
+        profile.validate()?;
+        {
+            let mut m = self.meta.lock().unwrap();
+            if let Some(existing) = m.1.iter_mut().find(|p| p.id == profile.id) {
+                *existing = profile.clone();
+            } else {
+                if m.1.len() >= MAX_CUSTOM_PROFILES {
+                    return Err(format!(
+                        "Custom profile limit ({MAX_CUSTOM_PROFILES}) reached"
+                    ));
+                }
+                m.1.push(profile.clone());
+            }
+        }
+        {
+            let g = self.slots.lock().unwrap();
+            self.persist_settings_snapshot(&g);
+        }
+        self.diagnostics
+            .info("profile", &format!("Saved custom profile '{}'", profile.id));
+        self.broadcast_state();
+        Ok(profile)
+    }
+
+    pub fn delete_custom_profile(&self, id: &str) -> Result<(), String> {
+        if is_built_in_id(id) {
+            return Err("Cannot delete built-in profile".to_string());
+        }
+        let removed = {
+            let mut m = self.meta.lock().unwrap();
+            let before = m.1.len();
+            m.1.retain(|p| p.id != id);
+            if m.0 == id {
+                m.0 = "default".to_string();
+            }
+            m.1.len() != before
+        };
+        if !removed {
+            return Err("Custom profile not found".to_string());
+        }
+        {
+            let g = self.slots.lock().unwrap();
+            self.persist_settings_snapshot(&g);
+        }
+        self.broadcast_state();
+        Ok(())
+    }
+
+    pub fn import_profile_json(&self, raw: &str) -> Result<GameProfile, String> {
+        let parsed = parse_import_profile(raw)?;
+        self.save_custom_profile(parsed)
+    }
+
     fn set_slot_error(&self, idx: usize, err: String) {
         if let Ok(mut g) = self.slots.lock() {
-            if idx < 2 {
+            if idx < MAX_PLAYERS {
                 g[idx].last_error = Some(err);
             }
         }
     }
 
-    /// Centralized resource cleanup for a slot. Never clears session ownership before capturing
-    /// resources that require teardown.
     fn clear_slot_locked(
-        guard: &mut [PlayerSlot; 2],
+        guard: &mut [PlayerSlot; MAX_PLAYERS],
         keyboard: &Mutex<SharedKeyboardState>,
         idx: usize,
         new_conn_state: &str,
@@ -933,8 +1423,8 @@ impl AppState {
     }
 
     pub async fn disconnect_slot(&self, slot: usize, notice_reason: u8) -> Result<(), String> {
-        if slot != 1 && slot != 2 {
-            return Err("Slot must be 1 or 2".to_string());
+        if !(1..=MAX_PLAYERS).contains(&slot) {
+            return Err(format!("Slot must be 1..={MAX_PLAYERS}"));
         }
         let idx = slot - 1;
         let (removed, gen) = {
@@ -972,12 +1462,22 @@ impl AppState {
                 },
                 &s.session_key,
             );
-            // Send twice for UDP reliability on explicit revocation.
             let _ = self.udp_socket.send_to(&notice, s.addr).await;
             let _ = self.udp_socket.send_to(&notice, s.addr).await;
         }
+        self.diagnostics.info(
+            "session",
+            &format!("Disconnected P{slot} (reason={notice_reason})"),
+        );
+        self.trigger_async_device_scan();
         self.broadcast_state();
         Ok(())
+    }
+
+    pub async fn disconnect_all(&self) {
+        for slot in 1..=MAX_PLAYERS {
+            let _ = self.disconnect_slot(slot, NOTICE_MANUAL_DISCONNECT).await;
+        }
     }
 
     pub async fn forget_device(&self, device_id_hex: &str) -> Result<(), String> {
@@ -996,12 +1496,11 @@ impl AppState {
         }
         self.persist_devices_snapshot();
 
-        // Disconnect any active session belonging to this device
         let mut slots_to_drop = Vec::new();
         {
             let g = self.slots.lock().unwrap();
-            for idx in 0..2 {
-                if let Some(s) = &g[idx].session {
+            for (idx, slot) in g.iter().enumerate() {
+                if let Some(s) = &slot.session {
                     if hex::encode(s.device_id) == lower {
                         slots_to_drop.push(idx + 1);
                     }
@@ -1016,46 +1515,52 @@ impl AppState {
     }
 
     pub async fn swap_players(&self) -> Result<(), String> {
-        let (reconcile, notifies) = {
+        self.swap_or_move_slots(1, 2).await
+    }
+
+    /// Atomically swap two ports (or move an occupied port into an empty port) across 1..=4.
+    pub async fn swap_or_move_slots(&self, from_slot: usize, to_slot: usize) -> Result<(), String> {
+        if !(1..=MAX_PLAYERS).contains(&from_slot) || !(1..=MAX_PLAYERS).contains(&to_slot) {
+            return Err(format!("Slots must be between 1 and {MAX_PLAYERS}"));
+        }
+        if from_slot == to_slot {
+            return Ok(());
+        }
+        let a = from_slot - 1;
+        let b = to_slot - 1;
+
+        let (reconcile_a, reconcile_b, notifies) = {
             let mut g = self.slots.lock().unwrap();
-            // 1. Neutralize both outputs & release shared keyboard state
-            g[0].output_gen = g[0].output_gen.wrapping_add(1);
-            g[1].output_gen = g[1].output_gen.wrapping_add(1);
-            g[0].report = GamepadReport::default();
-            g[1].report = GamepadReport::default();
-            g[0].input_stale = false;
-            g[1].input_stale = false;
-            Self::clear_rumble_state(&mut g[0]);
-            Self::clear_rumble_state(&mut g[1]);
-            if let Ok(mut kb) = self.keyboard.lock() {
-                let _ = kb.release_all();
+            for idx in [a, b] {
+                g[idx].output_gen = g[idx].output_gen.wrapping_add(1);
+                g[idx].report = GamepadReport::default();
+                g[idx].input_stale = false;
+                Self::clear_rumble_state(&mut g[idx]);
+                if let Ok(mut kb) = self.keyboard.lock() {
+                    let _ = kb.release_slot(idx);
+                }
             }
 
-            // 2. Swap authoritative session ownership (settings stay with slot P1/P2)
-            let s0 = g[0].session.take();
-            let s1 = g[1].session.take();
-            g[0].session = s1;
-            g[1].session = s0;
+            let sa = g[a].session.take();
+            let sb = g[b].session.take();
+            g[a].session = sb;
+            g[b].session = sa;
 
-            g[0].connection_state = if g[0].session.is_some() {
-                "connected".to_string()
-            } else {
-                "waiting".to_string()
-            };
-            g[1].connection_state = if g[1].session.is_some() {
-                "connected".to_string()
-            } else {
-                "waiting".to_string()
-            };
-
-            let mut reconcile = [(0u64, false); 2];
             let mut notifies = Vec::new();
             let mut dev_updates = Vec::new();
-            for (idx, slot) in g.iter_mut().enumerate() {
-                reconcile[idx] = (
-                    slot.output_gen,
-                    slot.session.is_some() && slot.settings.output_mode == "xbox",
-                );
+            let mut recs = [
+                (0u64, None::<VirtualControllerKind>, false),
+                (0u64, None::<VirtualControllerKind>, false),
+            ];
+            for (pos, idx) in [a, b].into_iter().enumerate() {
+                let slot = &mut g[idx];
+                slot.connection_state = if slot.session.is_some() {
+                    "connected".to_string()
+                } else {
+                    "waiting".to_string()
+                };
+                let want_kind = mode_to_kind(&slot.settings.output_mode);
+                recs[pos] = (slot.output_gen, want_kind, slot.session.is_some());
                 if let Some(s) = slot.session.as_mut() {
                     s.server_seq = s.server_seq.wrapping_add(1);
                     let pkt = encode_status_event(
@@ -1082,15 +1587,18 @@ impl AppState {
                     }
                 }
             }
-            (reconcile, notifies)
+            (recs[0], recs[1], notifies)
         };
         self.persist_devices_snapshot();
 
-        // 3. Reconcile ViGEm virtual controllers outside locks with generation preemption
-        for (idx, (gen, want_plug)) in reconcile.into_iter().enumerate() {
-            if want_plug {
-                let _ = self.vigem.neutralize(idx, gen);
-                if let Err(e) = self.vigem.plug_in(idx) {
+        for (idx, (gen, want_kind, has_sess)) in [(a, reconcile_a), (b, reconcile_b)] {
+            if has_sess {
+                if let Some(k) = want_kind {
+                    let _ = self.vigem.neutralize(idx, gen);
+                    if let Err(e) = self.vigem.plug_in_kind(idx, k) {
+                        self.set_slot_error(idx, e);
+                    }
+                } else if let Err(e) = self.vigem.unplug_generation(idx, gen) {
                     self.set_slot_error(idx, e);
                 }
             } else if let Err(e) = self.vigem.unplug_generation(idx, gen) {
@@ -1098,11 +1606,15 @@ impl AppState {
             }
         }
 
-        // 4. Notify both phones twice for UDP reliability
         for (addr, pkt) in notifies {
             let _ = self.udp_socket.send_to(&pkt, addr).await;
             let _ = self.udp_socket.send_to(&pkt, addr).await;
         }
+        self.diagnostics.info(
+            "session",
+            &format!("Swapped/moved slots P{from_slot} <-> P{to_slot}"),
+        );
+        self.trigger_async_device_scan();
         self.broadcast_state();
         Ok(())
     }
@@ -1119,14 +1631,14 @@ impl AppState {
         small: u8,
         now: Instant,
     ) {
-        if slot_idx >= 2 {
+        if slot_idx >= MAX_PLAYERS {
             return;
         }
         let plugged = self.vigem.is_plugged(slot_idx);
         let notify = {
             let mut g = self.slots.lock().unwrap();
             let slot = &mut g[slot_idx];
-            if !plugged || slot.session.is_none() || slot.settings.output_mode != "xbox" {
+            if !plugged || slot.session.is_none() || !is_virtual_mode(&slot.settings.output_mode) {
                 Self::clear_rumble_state(slot);
                 return;
             }
@@ -1134,17 +1646,20 @@ impl AppState {
                 Self::clear_rumble_state(slot);
                 return;
             }
+            let scale = slot.settings.rumble_intensity.clamp(0.0, 1.0);
+            let scaled_l = ((large as f32) * scale).round().clamp(0.0, 255.0) as u8;
+            let scaled_s = ((small as f32) * scale).round().clamp(0.0, 255.0) as u8;
             let (l, s) = if slot.input_stale {
                 Self::clear_rumble_state(slot);
                 (0, 0)
             } else {
-                let active = large > 0 || small > 0;
-                slot.game_rumble_large = large;
-                slot.game_rumble_small = small;
+                let active = scaled_l > 0 || scaled_s > 0;
+                slot.game_rumble_large = scaled_l;
+                slot.game_rumble_small = scaled_s;
                 slot.rumble_active = active;
                 slot.last_rumble_tx_at = if active { Some(now) } else { None };
                 slot.test_rumble_until = None;
-                (large, small)
+                (scaled_l, scaled_s)
             };
             let sess = slot.session.as_mut().unwrap();
             sess.server_seq = sess.server_seq.wrapping_add(1);
@@ -1173,8 +1688,8 @@ impl AppState {
     }
 
     pub async fn test_rumble_at(&self, slot: usize, now: Instant) -> Result<(), String> {
-        if slot != 1 && slot != 2 {
-            return Err("Slot must be 1 or 2".to_string());
+        if !(1..=MAX_PLAYERS).contains(&slot) {
+            return Err(format!("Slot must be 1..={MAX_PLAYERS}"));
         }
         let idx = slot - 1;
         let notify = {
@@ -1183,7 +1698,6 @@ impl AppState {
             if p.session.is_none() {
                 return Err(format!("Player {slot} is not connected"));
             }
-            // Keep test vibration bounded and independent from sustained game rumble state.
             p.test_rumble_until = Some(now + TEST_RUMBLE_DURATION);
             let sess = p.session.as_mut().unwrap();
             sess.server_seq = sess.server_seq.wrapping_add(1);
@@ -1210,8 +1724,8 @@ impl AppState {
         request_id: &str,
         slot: usize,
     ) -> Result<(), String> {
-        if slot != 1 && slot != 2 {
-            return Err("Slot must be 1 or 2".to_string());
+        if !(1..=MAX_PLAYERS).contains(&slot) {
+            return Err(format!("Slot must be 1..={MAX_PLAYERS}"));
         }
         let now = Instant::now();
         let approval = {
@@ -1231,9 +1745,8 @@ impl AppState {
             client_nonce: approval.client_nonce,
             device_name: approval.device_name,
         };
-        let (ack_pkt, plug_slot) =
+        let (ack_pkt, plug_info) =
             self.finalize_pairing(&req, approval.from, &approval.auth_key, true, true, now)?;
-        // Cache approved ack briefly for UDP retry resilience.
         self.cache_approved_ack(
             now,
             approval.device_id,
@@ -1241,13 +1754,16 @@ impl AppState {
             approval.req_tag,
             ack_pkt,
         );
-        if let Some(idx) = plug_slot {
-            if let Err(e) = self.vigem.plug_in(idx) {
+        if let Some((idx, kind)) = plug_info {
+            if let Err(e) = self.vigem.plug_in_kind(idx, kind) {
                 self.set_slot_error(idx, e);
             }
+            self.trigger_async_device_scan();
         }
         let _ = self.udp_socket.send_to(&ack_pkt, approval.from).await;
         let _ = self.udp_socket.send_to(&ack_pkt, approval.from).await;
+        self.diagnostics
+            .info("pairing", &format!("Approved manual device on P{slot}"));
         self.broadcast_state();
         Ok(())
     }
@@ -1280,6 +1796,7 @@ impl AppState {
         Ok(())
     }
 
+    #[allow(clippy::type_complexity)]
     fn finalize_pairing(
         &self,
         req: &PairReq,
@@ -1288,7 +1805,13 @@ impl AppState {
         issue_device_key: bool,
         respect_initial_style: bool,
         now: Instant,
-    ) -> Result<([u8; crate::protocol::PAIR_ACK_LEN], Option<usize>), String> {
+    ) -> Result<
+        (
+            [u8; crate::protocol::PAIR_ACK_LEN],
+            Option<(usize, VirtualControllerKind)>,
+        ),
+        String,
+    > {
         let dev_hex = hex::encode(req.device_id);
         let session_id = random_u64();
         let session_key = random_bytes::<32>();
@@ -1299,16 +1822,16 @@ impl AppState {
             None
         };
 
-        let (assigned_idx, target_gen, effective_style, need_plug, old_slot_to_unplug) = {
+        let (assigned_idx, target_gen, effective_style, plug_kind, old_slot_to_unplug) = {
             let mut g = self.slots.lock().unwrap();
-            let same_device_slot = (0..2).find(|&i| {
+            let same_device_slot = (0..MAX_PLAYERS).find(|&i| {
                 g[i].session
                     .as_ref()
                     .map(|s| s.device_id == req.device_id)
                     .unwrap_or(false)
             });
 
-            let target_idx = if req.pref_slot == 1 || req.pref_slot == 2 {
+            let target_idx = if (1..=MAX_PLAYERS as u8).contains(&req.pref_slot) {
                 let want = (req.pref_slot - 1) as usize;
                 if let Some(s) = &g[want].session {
                     if s.device_id != req.device_id {
@@ -1325,13 +1848,13 @@ impl AppState {
                 .paired_devices
                 .get(&dev_hex)
                 .map(|d| d.last_slot)
-                .filter(|&s| (s == 1 || s == 2) && g[(s - 1) as usize].session.is_none())
+                .filter(|&s| {
+                    (1..=MAX_PLAYERS as u8).contains(&s) && g[(s - 1) as usize].session.is_none()
+                })
             {
                 (last - 1) as usize
-            } else if g[0].session.is_none() {
-                0
-            } else if g[1].session.is_none() {
-                1
+            } else if let Some(free_idx) = (0..MAX_PLAYERS).find(|&i| g[i].session.is_none()) {
+                free_idx
             } else {
                 return Err("slots_full".to_string());
             };
@@ -1385,7 +1908,7 @@ impl AppState {
             Self::clear_rumble_state(slot);
             slot.last_error = None;
             slot.connection_state = "connected".to_string();
-            let need_plug = slot.settings.output_mode == "xbox";
+            let plug_kind = mode_to_kind(&slot.settings.output_mode);
             if respect_initial_style {
                 self.persist_settings_snapshot(&g);
             }
@@ -1393,7 +1916,7 @@ impl AppState {
                 target_idx,
                 target_gen,
                 effective_style,
-                need_plug,
+                plug_kind,
                 old_unplug,
             )
         };
@@ -1403,7 +1926,6 @@ impl AppState {
         }
         let _ = self.vigem.begin_generation(assigned_idx, target_gen);
 
-        // Persist device identity & device_key for future authorized reconnects.
         {
             let mut p = self.pairing.lock().unwrap();
             let dev_key_hex = if let Some(dk) = new_device_key {
@@ -1463,7 +1985,7 @@ impl AppState {
             },
             Some(auth_key),
         );
-        Ok((pkt, if need_plug { Some(assigned_idx) } else { None }))
+        Ok((pkt, plug_kind.map(|k| (assigned_idx, k))))
     }
 
     fn send_pair_error_bytes(
@@ -1518,7 +2040,7 @@ impl AppState {
                 {
                     let mut p = self.pairing.lock().unwrap();
                     let msg = format!(
-                        "Rejected legacy v1.0 protocol packet (0x{ver:02x}) from {}. Please install DualPad Android v1.1.0.",
+                        "Rejected legacy protocol packet (0x{ver:02x}) from {}. Please install DualPad Android v1.2.0-beta.1.",
                         from.ip()
                     );
                     if p.legacy_client_warning.as_deref() != Some(msg.as_str()) {
@@ -1527,6 +2049,8 @@ impl AppState {
                     }
                 }
                 if changed {
+                    self.diagnostics
+                        .warn("protocol", &format!("Rejected legacy packet 0x{ver:02x}"));
                     self.broadcast_state();
                 }
                 return;
@@ -1552,8 +2076,6 @@ impl AppState {
             return;
         };
 
-        // Idempotent retry cache across QR, Manual, and Reconnect modes: requires exact
-        // device_id, client_nonce, and constant-time request MAC tag match before bypassing rate-limit/invite checks.
         let cached = {
             let mut p = self.pairing.lock().unwrap();
             p.approved_cache.retain(|e| e.expires_at > now);
@@ -1615,7 +2137,7 @@ impl AppState {
                 let mut adjusted = req;
                 adjusted.pref_slot = slot_pref;
                 match self.finalize_pairing(&adjusted, from, &secret, true, true, now) {
-                    Ok((ack_pkt, plug_slot)) => {
+                    Ok((ack_pkt, plug_info)) => {
                         self.cache_approved_ack(
                             now,
                             adjusted.device_id,
@@ -1623,10 +2145,11 @@ impl AppState {
                             req_tag,
                             ack_pkt,
                         );
-                        if let Some(idx) = plug_slot {
-                            if let Err(e) = self.vigem.plug_in(idx) {
+                        if let Some((idx, kind)) = plug_info {
+                            if let Err(e) = self.vigem.plug_in_kind(idx, kind) {
                                 self.set_slot_error(idx, e);
                             }
+                            self.trigger_async_device_scan();
                         }
                         let _ = self.udp_socket.send_to(&ack_pkt, from).await;
                         self.broadcast_state();
@@ -1772,8 +2295,6 @@ impl AppState {
                     let _ = self.udp_socket.send_to(&pkt, from).await;
                     return;
                 };
-                // Authoritative manual disconnect persists even if UDP disconnect notices were lost
-                // or the PC server restarted; only an intentional user reconnect may clear it.
                 if is_manually_disconnected && (req.flags & PAIR_FLAG_USER_INITIATED) == 0 {
                     let pkt = Self::send_pair_error_bytes(
                         PairStatus::ErrManualDisconnect,
@@ -1784,7 +2305,7 @@ impl AppState {
                     return;
                 }
                 match self.finalize_pairing(&req, from, &dev_key, false, false, now) {
-                    Ok((ack_pkt, plug_slot)) => {
+                    Ok((ack_pkt, plug_info)) => {
                         self.cache_approved_ack(
                             now,
                             req.device_id,
@@ -1792,10 +2313,11 @@ impl AppState {
                             req_tag,
                             ack_pkt,
                         );
-                        if let Some(idx) = plug_slot {
-                            if let Err(e) = self.vigem.plug_in(idx) {
+                        if let Some((idx, kind)) = plug_info {
+                            if let Err(e) = self.vigem.plug_in_kind(idx, kind) {
                                 self.set_slot_error(idx, e);
                             }
+                            self.trigger_async_device_scan();
                         }
                         let _ = self.udp_socket.send_to(&ack_pkt, from).await;
                         self.broadcast_state();
@@ -1820,12 +2342,13 @@ impl AppState {
         let Ok((_, session_id)) = peek_session_id(buf) else {
             return;
         };
-        let mut submit_xbox: Option<(usize, u64, bool, GamepadReport)> = None;
+        let mut submit_virt: Option<(usize, u64, VirtualControllerKind, bool, GamepadReport)> =
+            None;
         let should_broadcast: bool;
 
         {
             let mut g = self.slots.lock().unwrap();
-            let Some(idx) = (0..2).find(|&i| {
+            let Some(idx) = (0..MAX_PLAYERS).find(|&i| {
                 g[i].session
                     .as_ref()
                     .map(|s| s.session_id == session_id)
@@ -1836,14 +2359,17 @@ impl AppState {
             let slot = &mut g[idx];
             let sess = slot.session.as_ref().unwrap();
             let Ok(pkt) = decode_input_report(buf, &sess.session_key) else {
+                slot.rejected_packets += 1;
                 return;
             };
             if pkt.seq == 0 || pkt.seq == sess.last_input_seq {
                 slot.dup_packets += 1;
+                slot.rejected_packets += 1;
                 return;
             }
             if pkt.seq < sess.last_input_seq {
                 slot.ooo_packets += 1;
+                slot.rejected_packets += 1;
                 return;
             }
 
@@ -1853,9 +2379,11 @@ impl AppState {
             sess_mut.last_input_at = now;
             sess_mut.last_activity_at = now;
 
-            let dz = slot.settings.deadzone;
-            let (lx, ly) = apply_radial_deadzone(pkt.thumb_lx, pkt.thumb_ly, dz);
-            let (rx, ry) = apply_radial_deadzone(pkt.thumb_rx, pkt.thumb_ry, dz);
+            let ldz = slot.settings.deadzone;
+            let rdz = slot.settings.right_deadzone;
+            let trig_thr = slot.settings.trigger_threshold;
+            let (lx, ly) = apply_radial_deadzone(pkt.thumb_lx, pkt.thumb_ly, ldz);
+            let (rx, ry) = apply_radial_deadzone(pkt.thumb_rx, pkt.thumb_ry, rdz);
             let report = GamepadReport {
                 buttons: pkt.buttons,
                 left_trigger: pkt.left_trigger,
@@ -1868,29 +2396,39 @@ impl AppState {
 
             let btn_changed = slot.input_stale
                 || slot.report.buttons != report.buttons
-                || (slot.report.left_trigger > 80) != (report.left_trigger > 80)
-                || (slot.report.right_trigger > 80) != (report.right_trigger > 80);
+                || (slot.report.left_trigger > trig_thr) != (report.left_trigger > trig_thr)
+                || (slot.report.right_trigger > trig_thr) != (report.right_trigger > trig_thr);
 
             slot.report = report;
             slot.input_stale = false;
             slot.connection_state = "connected".to_string();
             slot.packets_this_sec += 1;
+            slot.accepted_packets += 1;
 
-            if slot.settings.output_mode == "xbox" {
+            if let Some(kind) = mode_to_kind(&slot.settings.output_mode) {
                 let need_plug = !self.vigem.is_plugged(idx)
                     && !matches!(slot.controller_state, ControllerReadyState::Initializing);
-                submit_xbox = Some((idx, slot.output_gen, need_plug, report));
-            } else if let Ok(mut kb) = self.keyboard.lock() {
-                if let Err(e) = kb.apply_report(idx, &report, &slot.compiled_map, dz) {
-                    slot.last_error = Some(e);
+                submit_virt = Some((idx, slot.output_gen, kind, need_plug, report));
+            } else if slot.settings.output_mode == "keyboard" {
+                if let Ok(mut kb) = self.keyboard.lock() {
+                    if let Err(e) = kb.apply_report_with_thresholds(
+                        idx,
+                        &report,
+                        &slot.compiled_map,
+                        ldz,
+                        rdz,
+                        trig_thr,
+                    ) {
+                        slot.last_error = Some(e);
+                    }
                 }
             }
             should_broadcast = btn_changed;
         }
 
-        if let Some((idx, gen, need_plug, report)) = submit_xbox {
+        if let Some((idx, gen, kind, need_plug, report)) = submit_virt {
             if need_plug {
-                if let Err(e) = self.vigem.plug_in(idx) {
+                if let Err(e) = self.vigem.plug_in_kind(idx, kind) {
                     self.set_slot_error(idx, e);
                 }
             }
@@ -1909,7 +2447,7 @@ impl AppState {
         };
         let reply = {
             let mut g = self.slots.lock().unwrap();
-            let Some(idx) = (0..2).find(|&i| {
+            let Some(idx) = (0..MAX_PLAYERS).find(|&i| {
                 g[i].session
                     .as_ref()
                     .map(|s| s.session_id == session_id)
@@ -1920,13 +2458,13 @@ impl AppState {
             let slot = &mut g[idx];
             let sess = slot.session.as_ref().unwrap();
             let Ok(pkt) = decode_ping(buf, &sess.session_key) else {
+                slot.rejected_packets += 1;
                 return;
             };
             let sess_mut = slot.session.as_mut().unwrap();
             sess_mut.addr = from;
             sess_mut.last_activity_at = now;
             sess_mut.last_ping_at = Some(now);
-            // IMPORTANT: pings never refresh `last_input_at`.
 
             let mut flags = 0u8;
             if slot.input_stale {
@@ -1956,7 +2494,7 @@ impl AppState {
         };
         let (removed_idx, gen, dev_id) = {
             let mut g = self.slots.lock().unwrap();
-            let Some(idx) = (0..2).find(|&i| {
+            let Some(idx) = (0..MAX_PLAYERS).find(|&i| {
                 g[i].session
                     .as_ref()
                     .map(|s| s.session_id == session_id)
@@ -1966,6 +2504,7 @@ impl AppState {
             };
             let sess = g[idx].session.as_ref().unwrap();
             let Ok(pkt) = decode_disconnect(buf, &sess.session_key) else {
+                g[idx].rejected_packets += 1;
                 return;
             };
             let new_state = if pkt.reason == DISC_REASON_USER_EXIT {
@@ -1980,6 +2519,7 @@ impl AppState {
             self.purge_approved_cache_for_device(&did);
         }
         let _ = self.vigem.unplug_generation(removed_idx, gen);
+        self.trigger_async_device_scan();
         self.broadcast_state();
     }
 
@@ -1990,7 +2530,7 @@ impl AppState {
         let mut changed = false;
         {
             let mut g = self.slots.lock().unwrap();
-            let Some(idx) = (0..2).find(|&i| {
+            let Some(idx) = (0..MAX_PLAYERS).find(|&i| {
                 g[i].session
                     .as_ref()
                     .map(|s| s.session_id == session_id)
@@ -2001,6 +2541,7 @@ impl AppState {
             let slot = &mut g[idx];
             let sess = slot.session.as_ref().unwrap();
             let Ok(pkt) = decode_style_update(buf, &sess.session_key) else {
+                slot.rejected_packets += 1;
                 return;
             };
             if pkt.ctrl_seq <= sess.last_ctrl_seq {
@@ -2037,8 +2578,6 @@ impl AppState {
         }
     }
 
-    /// Periodic watchdog enforcing independent input freshness recovery, sustained rumble refresh,
-    /// bounded test-vibration expiry, and session expiry.
     pub async fn tick_watchdog(&self, now: Instant, roll_hz: bool) {
         let mut any_connected = false;
         let mut state_changed = false;
@@ -2059,127 +2598,134 @@ impl AppState {
 
         {
             let mut g = self.slots.lock().unwrap();
-            for idx in 0..2 {
-                if let Some(sess) = g[idx].session.as_ref() {
-                    if now.duration_since(sess.last_activity_at) > self.session_timeout {
-                        let (removed, gen) =
-                            Self::clear_slot_locked(&mut g, &self.keyboard, idx, "disconnected");
-                        if let Some(mut s) = removed {
-                            s.server_seq = s.server_seq.wrapping_add(1);
-                            let notice = encode_disconnect_notice(
-                                &DisconnectNoticePacket {
-                                    session_id: s.session_id,
-                                    server_seq: s.server_seq,
-                                    reason: NOTICE_SESSION_EXPIRED,
-                                },
-                                &s.session_key,
-                            );
-                            expired_slots.push((idx, gen, s.addr, notice));
-                            state_changed = true;
+            for idx in 0..MAX_PLAYERS {
+                let expired = g[idx]
+                    .session
+                    .as_ref()
+                    .map(|sess| now.duration_since(sess.last_activity_at) > self.session_timeout)
+                    .unwrap_or(false);
+                if expired {
+                    let (removed, gen) =
+                        Self::clear_slot_locked(&mut g, &self.keyboard, idx, "disconnected");
+                    if let Some(mut s) = removed {
+                        s.server_seq = s.server_seq.wrapping_add(1);
+                        let notice = encode_disconnect_notice(
+                            &DisconnectNoticePacket {
+                                session_id: s.session_id,
+                                server_seq: s.server_seq,
+                                reason: NOTICE_SESSION_EXPIRED,
+                            },
+                            &s.session_key,
+                        );
+                        expired_slots.push((idx, gen, s.addr, notice));
+                        state_changed = true;
+                    }
+                    if roll_hz {
+                        g[idx].packets_per_sec = g[idx].packets_this_sec;
+                        g[idx].packets_this_sec = 0;
+                    }
+                    continue;
+                }
+                let slot = &mut g[idx];
+                if let Some(sess) = slot.session.as_ref() {
+                    any_connected = true;
+                    if !slot.input_stale
+                        && now.duration_since(sess.last_input_at) > self.input_freshness_timeout
+                    {
+                        slot.output_gen = slot.output_gen.wrapping_add(1);
+                        let gen = slot.output_gen;
+                        slot.input_stale = true;
+                        slot.report = GamepadReport::default();
+                        Self::clear_rumble_state(slot);
+                        slot.connection_state = "input_stale".to_string();
+                        if let Ok(mut kb) = self.keyboard.lock() {
+                            let _ = kb.release_slot(idx);
                         }
-                    } else {
-                        any_connected = true;
-                        if !g[idx].input_stale
-                            && now.duration_since(sess.last_input_at) > self.input_freshness_timeout
-                        {
-                            g[idx].output_gen = g[idx].output_gen.wrapping_add(1);
-                            let gen = g[idx].output_gen;
-                            g[idx].input_stale = true;
-                            g[idx].report = GamepadReport::default();
-                            Self::clear_rumble_state(&mut g[idx]);
-                            g[idx].connection_state = "input_stale".to_string();
-                            if let Ok(mut kb) = self.keyboard.lock() {
-                                let _ = kb.release_slot(idx);
-                            }
-                            let s_mut = g[idx].session.as_mut().unwrap();
-                            s_mut.server_seq = s_mut.server_seq.wrapping_add(1);
-                            let pkt = encode_status_event(
-                                &StatusEventPacket {
-                                    session_id: s_mut.session_id,
-                                    server_seq: s_mut.server_seq,
-                                    assigned_slot: (idx + 1) as u8,
-                                    large_motor: 0,
-                                    small_motor: 0,
-                                    style_update: STYLE_UNCHANGED,
-                                    event_flags: STATUS_FLAG_RUMBLE_VALID,
-                                },
-                                &s_mut.session_key,
-                            );
-                            stale_slots.push((idx, gen, s_mut.addr, pkt));
-                            state_changed = true;
-                        } else if !g[idx].input_stale {
-                            let slot = &mut g[idx];
-                            if let Some(until) = slot.test_rumble_until {
-                                if now >= until {
-                                    slot.test_rumble_until = None;
-                                    let (l, s) = if slot.settings.rumble_enabled
-                                        && slot.settings.output_mode == "xbox"
-                                        && (slot.game_rumble_large > 0
-                                            || slot.game_rumble_small > 0)
-                                    {
-                                        slot.last_rumble_tx_at = Some(now);
-                                        (slot.game_rumble_large, slot.game_rumble_small)
-                                    } else {
-                                        (0, 0)
-                                    };
-                                    let s_mut = slot.session.as_mut().unwrap();
-                                    s_mut.server_seq = s_mut.server_seq.wrapping_add(1);
-                                    let pkt = encode_status_event(
-                                        &StatusEventPacket {
-                                            session_id: s_mut.session_id,
-                                            server_seq: s_mut.server_seq,
-                                            assigned_slot: (idx + 1) as u8,
-                                            large_motor: l,
-                                            small_motor: s,
-                                            style_update: STYLE_UNCHANGED,
-                                            event_flags: STATUS_FLAG_RUMBLE_VALID,
-                                        },
-                                        &s_mut.session_key,
-                                    );
-                                    rumble_events.push((s_mut.addr, pkt));
-                                }
-                            } else if slot.settings.rumble_enabled
-                                && slot.settings.output_mode == "xbox"
-                                && (slot.game_rumble_large > 0 || slot.game_rumble_small > 0)
-                            {
-                                let due = slot
-                                    .last_rumble_tx_at
-                                    .map(|t| {
-                                        now.saturating_duration_since(t) >= RUMBLE_REFRESH_INTERVAL
-                                    })
-                                    .unwrap_or(true);
-                                if due {
+                        let s_mut = slot.session.as_mut().unwrap();
+                        s_mut.server_seq = s_mut.server_seq.wrapping_add(1);
+                        let pkt = encode_status_event(
+                            &StatusEventPacket {
+                                session_id: s_mut.session_id,
+                                server_seq: s_mut.server_seq,
+                                assigned_slot: (idx + 1) as u8,
+                                large_motor: 0,
+                                small_motor: 0,
+                                style_update: STYLE_UNCHANGED,
+                                event_flags: STATUS_FLAG_RUMBLE_VALID,
+                            },
+                            &s_mut.session_key,
+                        );
+                        stale_slots.push((idx, gen, s_mut.addr, pkt));
+                        state_changed = true;
+                    } else if !slot.input_stale {
+                        if let Some(until) = slot.test_rumble_until {
+                            if now >= until {
+                                slot.test_rumble_until = None;
+                                let (l, s) = if slot.settings.rumble_enabled
+                                    && is_virtual_mode(&slot.settings.output_mode)
+                                    && (slot.game_rumble_large > 0 || slot.game_rumble_small > 0)
+                                {
                                     slot.last_rumble_tx_at = Some(now);
-                                    let l = slot.game_rumble_large;
-                                    let s = slot.game_rumble_small;
-                                    let s_mut = slot.session.as_mut().unwrap();
-                                    s_mut.server_seq = s_mut.server_seq.wrapping_add(1);
-                                    let pkt = encode_status_event(
-                                        &StatusEventPacket {
-                                            session_id: s_mut.session_id,
-                                            server_seq: s_mut.server_seq,
-                                            assigned_slot: (idx + 1) as u8,
-                                            large_motor: l,
-                                            small_motor: s,
-                                            style_update: STYLE_UNCHANGED,
-                                            event_flags: STATUS_FLAG_RUMBLE_VALID,
-                                        },
-                                        &s_mut.session_key,
-                                    );
-                                    rumble_events.push((s_mut.addr, pkt));
-                                }
+                                    (slot.game_rumble_large, slot.game_rumble_small)
+                                } else {
+                                    (0, 0)
+                                };
+                                let s_mut = slot.session.as_mut().unwrap();
+                                s_mut.server_seq = s_mut.server_seq.wrapping_add(1);
+                                let pkt = encode_status_event(
+                                    &StatusEventPacket {
+                                        session_id: s_mut.session_id,
+                                        server_seq: s_mut.server_seq,
+                                        assigned_slot: (idx + 1) as u8,
+                                        large_motor: l,
+                                        small_motor: s,
+                                        style_update: STYLE_UNCHANGED,
+                                        event_flags: STATUS_FLAG_RUMBLE_VALID,
+                                    },
+                                    &s_mut.session_key,
+                                );
+                                rumble_events.push((s_mut.addr, pkt));
+                            }
+                        } else if slot.settings.rumble_enabled
+                            && is_virtual_mode(&slot.settings.output_mode)
+                            && (slot.game_rumble_large > 0 || slot.game_rumble_small > 0)
+                        {
+                            let due = slot
+                                .last_rumble_tx_at
+                                .map(|t| {
+                                    now.saturating_duration_since(t) >= RUMBLE_REFRESH_INTERVAL
+                                })
+                                .unwrap_or(true);
+                            if due {
+                                slot.last_rumble_tx_at = Some(now);
+                                let l = slot.game_rumble_large;
+                                let s = slot.game_rumble_small;
+                                let s_mut = slot.session.as_mut().unwrap();
+                                s_mut.server_seq = s_mut.server_seq.wrapping_add(1);
+                                let pkt = encode_status_event(
+                                    &StatusEventPacket {
+                                        session_id: s_mut.session_id,
+                                        server_seq: s_mut.server_seq,
+                                        assigned_slot: (idx + 1) as u8,
+                                        large_motor: l,
+                                        small_motor: s,
+                                        style_update: STYLE_UNCHANGED,
+                                        event_flags: STATUS_FLAG_RUMBLE_VALID,
+                                    },
+                                    &s_mut.session_key,
+                                );
+                                rumble_events.push((s_mut.addr, pkt));
                             }
                         }
                     }
                 }
                 if roll_hz {
-                    g[idx].packets_per_sec = g[idx].packets_this_sec;
-                    g[idx].packets_this_sec = 0;
+                    slot.packets_per_sec = slot.packets_this_sec;
+                    slot.packets_this_sec = 0;
                 }
             }
         }
 
-        // Prune expired pairing artifacts
         {
             let mut p = self.pairing.lock().unwrap();
             p.qr_invites.retain(|_, v| !v.used && v.expires_at > now);
@@ -2201,9 +2747,13 @@ impl AppState {
         for (addr, pkt) in rumble_events {
             let _ = self.udp_socket.send_to(&pkt, addr).await;
         }
+        let had_expired = !expired_slots.is_empty();
         for (idx, gen, addr, notice) in expired_slots {
             let _ = self.vigem.unplug_generation(idx, gen);
             let _ = self.udp_socket.send_to(&notice, addr).await;
+        }
+        if had_expired {
+            self.trigger_async_device_scan();
         }
 
         if state_changed || any_connected || roll_hz {
@@ -2218,10 +2768,11 @@ impl AppState {
         {
             return;
         }
+        self.diagnostics.info("core", "Shutting down DualPad PC...");
         let mut notices = Vec::new();
         {
             let mut g = self.slots.lock().unwrap();
-            for idx in 0..2 {
+            for idx in 0..MAX_PLAYERS {
                 let (removed, _) =
                     Self::clear_slot_locked(&mut g, &self.keyboard, idx, "disconnected");
                 if let Some(mut s) = removed {
@@ -2298,6 +2849,38 @@ mod tests {
         )
     }
 
+    async fn pair_qr(st: &AppState, dev_id: u8, pref_slot: u8) {
+        let inv = st.create_qr_invite(pref_slot);
+        let k_b64 = inv
+            .qr_uri
+            .split("&k=")
+            .nth(1)
+            .unwrap()
+            .split('&')
+            .next()
+            .unwrap();
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        use base64::Engine;
+        let secret: [u8; 32] = URL_SAFE_NO_PAD.decode(k_b64).unwrap().try_into().unwrap();
+        let inv_id = u64::from_str_radix(&inv.invite_id, 16).unwrap();
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let req = encode_pair_req(
+            &PairReq {
+                pair_mode: PAIR_MODE_QR,
+                pref_slot,
+                initial_style: STYLE_XBOX,
+                flags: 0,
+                invite_id: inv_id,
+                device_id: [dev_id; 16],
+                client_nonce: [dev_id.wrapping_add(10); 16],
+                device_name: format!("Phone{dev_id}"),
+            },
+            &secret,
+        );
+        st.handle_udp_packet(&req, client.local_addr().unwrap())
+            .await;
+    }
+
     #[tokio::test]
     async fn single_use_qr_invite_and_legacy_rejection() {
         let st = test_state().await;
@@ -2328,7 +2911,6 @@ mod tests {
         assert!(st.snapshot_players()[0].connected);
         assert_eq!(st.style_of_slot(0), "xbox");
 
-        // Reusing same QR invite with a second device must fail.
         let req2 = encode_pair_req(
             &PairReq {
                 pair_mode: PAIR_MODE_QR,
@@ -2346,7 +2928,6 @@ mod tests {
             .await;
         assert!(!st.snapshot_players()[1].connected);
 
-        // Legacy v1.0 packet is rejected without affecting sessions.
         let legacy = [
             b'D', b'P', 0x01, 0x00, 0xFF, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         ];
@@ -2359,20 +2940,69 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn validation_rejects_bad_mode_and_preserves_settings() {
+    async fn four_players_pair_fifth_rejected_and_arbitrary_swaps_work() {
         let st = test_state().await;
-        let res = st.apply_player_patch(
-            1,
-            PlayerSettingsPatch {
-                output_mode: Some("invalid".into()),
-                style: None,
-                deadzone: None,
-                rumble_enabled: None,
-                key_map: None,
-            },
-        );
-        assert!(res.is_err());
+        for d in 1..=4u8 {
+            pair_qr(&st, d, 0).await;
+        }
+        let snaps = st.snapshot_players();
+        assert_eq!(snaps.iter().filter(|p| p.connected).count(), 4);
+
+        // Fifth device must be rejected without displacing any player
+        pair_qr(&st, 5, 0).await;
+        let snaps2 = st.snapshot_players();
+        assert_eq!(snaps2[0].device_name, "Phone1");
+        assert_eq!(snaps2[3].device_name, "Phone4");
+
+        // Arbitrary swap P1 <-> P4
+        st.swap_or_move_slots(1, 4).await.unwrap();
+        let s3 = st.snapshot_players();
+        assert_eq!(s3[0].device_name, "Phone4");
+        assert_eq!(s3[3].device_name, "Phone1");
+
+        // Swap P2 <-> P3
+        st.swap_or_move_slots(2, 3).await.unwrap();
+        let s4 = st.snapshot_players();
+        assert_eq!(s4[1].device_name, "Phone3");
+        assert_eq!(s4[2].device_name, "Phone2");
+
+        // Disconnect P3 and move P1 into empty P3
+        st.disconnect_slot(3, NOTICE_MANUAL_DISCONNECT)
+            .await
+            .unwrap();
+        st.swap_or_move_slots(1, 3).await.unwrap();
+        let s5 = st.snapshot_players();
+        assert!(!s5[0].connected);
+        assert_eq!(s5[2].device_name, "Phone4");
+
+        st.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn pes_profile_switches_modes_and_validation_preserves_settings() {
+        let st = test_state().await;
+        assert!(st
+            .apply_player_patch(
+                1,
+                PlayerSettingsPatch {
+                    output_mode: Some("invalid".into()),
+                    ..Default::default()
+                }
+            )
+            .is_err());
         assert_eq!(st.snapshot_players()[0].settings.output_mode, "xbox");
+
+        pair_qr(&st, 1, 1).await;
+        pair_qr(&st, 2, 2).await;
+        st.apply_profile("pes-compat").await.unwrap();
+        let snaps = st.snapshot_players();
+        assert_eq!(snaps[0].settings.output_mode, "xbox");
+        assert_eq!(snaps[1].settings.output_mode, "ds4");
+        assert_eq!(snaps[2].settings.output_mode, "xbox");
+        assert_eq!(snaps[3].settings.output_mode, "ds4");
+        assert_eq!(snaps[0].controller_kind.as_deref(), Some("xbox"));
+        assert_eq!(snaps[1].controller_kind.as_deref(), Some("ds4"));
+
         st.shutdown().await;
     }
 }

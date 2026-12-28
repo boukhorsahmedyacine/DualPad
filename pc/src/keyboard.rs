@@ -1,8 +1,9 @@
 use crate::vigem::GamepadReport;
+use crate::MAX_PLAYERS;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-pub const KEY_COUNT: usize = 16;
+pub const KEY_COUNT: usize = 25;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -25,9 +26,38 @@ pub struct KeyMap {
     pub r3: String,
     pub start: String,
     pub back: String,
+    #[serde(default)]
+    pub rs_up: String,
+    #[serde(default)]
+    pub rs_down: String,
+    #[serde(default)]
+    pub rs_left: String,
+    #[serde(default)]
+    pub rs_right: String,
+    /// Independent D-pad bindings; when empty (`""`) on legacy configs, falls back to `up`/`down`/`left`/`right`.
+    /// Set to `"Unbound"` or `"None"` to explicitly disable a D-pad direction.
+    #[serde(default)]
+    pub dpad_up: String,
+    #[serde(default)]
+    pub dpad_down: String,
+    #[serde(default)]
+    pub dpad_left: String,
+    #[serde(default)]
+    pub dpad_right: String,
+    #[serde(default)]
+    pub guide: String,
 }
 
 impl KeyMap {
+    pub fn default_for_slot(slot: usize) -> Self {
+        match slot {
+            1 => Self::player1_default(),
+            2 => Self::player2_default(),
+            3 => Self::player3_default(),
+            _ => Self::player4_default(),
+        }
+    }
+
     pub fn player1_default() -> Self {
         Self {
             up: "W".into(),
@@ -46,6 +76,15 @@ impl KeyMap {
             r3: "X".into(),
             start: "Enter".into(),
             back: "Tab".into(),
+            rs_up: "".into(),
+            rs_down: "".into(),
+            rs_left: "".into(),
+            rs_right: "".into(),
+            dpad_up: "".into(),
+            dpad_down: "".into(),
+            dpad_left: "".into(),
+            dpad_right: "".into(),
+            guide: "".into(),
         }
     }
 
@@ -67,6 +106,75 @@ impl KeyMap {
             r3: "Numpad8".into(),
             start: "NumpadEnter".into(),
             back: "Backspace".into(),
+            rs_up: "".into(),
+            rs_down: "".into(),
+            rs_left: "".into(),
+            rs_right: "".into(),
+            dpad_up: "".into(),
+            dpad_down: "".into(),
+            dpad_left: "".into(),
+            dpad_right: "".into(),
+            guide: "".into(),
+        }
+    }
+
+    pub fn player3_default() -> Self {
+        Self {
+            up: "T".into(),
+            down: "G".into(),
+            left: "F".into(),
+            right: "H".into(),
+            a: "V".into(),
+            b: "B".into(),
+            x: "C".into(),
+            y: "Y".into(),
+            l1: "R".into(),
+            r1: "U".into(),
+            l2: "5".into(),
+            r2: "6".into(),
+            l3: "N".into(),
+            r3: "M".into(),
+            start: "7".into(),
+            back: "8".into(),
+            rs_up: "".into(),
+            rs_down: "".into(),
+            rs_left: "".into(),
+            rs_right: "".into(),
+            dpad_up: "".into(),
+            dpad_down: "".into(),
+            dpad_left: "".into(),
+            dpad_right: "".into(),
+            guide: "".into(),
+        }
+    }
+
+    pub fn player4_default() -> Self {
+        Self {
+            up: "PageUp".into(),
+            down: "PageDown".into(),
+            left: "Home".into(),
+            right: "End".into(),
+            a: "O".into(),
+            b: "P".into(),
+            x: "Comma".into(),
+            y: "Period".into(),
+            l1: "BracketLeft".into(),
+            r1: "BracketRight".into(),
+            l2: "Minus".into(),
+            r2: "Equal".into(),
+            l3: "Semicolon".into(),
+            r3: "Quote".into(),
+            start: "9".into(),
+            back: "0".into(),
+            rs_up: "".into(),
+            rs_down: "".into(),
+            rs_left: "".into(),
+            rs_right: "".into(),
+            dpad_up: "".into(),
+            dpad_down: "".into(),
+            dpad_left: "".into(),
+            dpad_right: "".into(),
+            guide: "".into(),
         }
     }
 
@@ -88,6 +196,15 @@ impl KeyMap {
             r3: "X".into(),
             start: "Esc".into(),
             back: "Tab".into(),
+            rs_up: "I".into(),
+            rs_down: "K".into(),
+            rs_left: "J".into(),
+            rs_right: "L".into(),
+            dpad_up: "".into(),
+            dpad_down: "".into(),
+            dpad_left: "".into(),
+            dpad_right: "".into(),
+            guide: "".into(),
         }
     }
 
@@ -109,6 +226,77 @@ impl KeyMap {
             r3: "C".into(),
             start: "Esc".into(),
             back: "Tab".into(),
+            rs_up: "".into(),
+            rs_down: "".into(),
+            rs_left: "".into(),
+            rs_right: "".into(),
+            dpad_up: "".into(),
+            dpad_down: "".into(),
+            dpad_left: "".into(),
+            dpad_right: "".into(),
+            guide: "".into(),
+        }
+    }
+
+    pub fn fighting_preset(slot: usize) -> Self {
+        if slot == 2 {
+            Self {
+                up: "Up".into(),
+                down: "Down".into(),
+                left: "Left".into(),
+                right: "Right".into(),
+                a: "Numpad1".into(),
+                b: "Numpad2".into(),
+                x: "Numpad4".into(),
+                y: "Numpad5".into(),
+                l1: "Numpad7".into(),
+                r1: "Numpad8".into(),
+                l2: "Numpad9".into(),
+                r2: "Numpad3".into(),
+                l3: "Numpad0".into(),
+                r3: "Numpad6".into(),
+                start: "NumpadEnter".into(),
+                back: "Backspace".into(),
+                rs_up: "".into(),
+                rs_down: "".into(),
+                rs_left: "".into(),
+                rs_right: "".into(),
+                dpad_up: "".into(),
+                dpad_down: "".into(),
+                dpad_left: "".into(),
+                dpad_right: "".into(),
+                guide: "".into(),
+            }
+        } else if slot == 1 {
+            Self {
+                up: "W".into(),
+                down: "S".into(),
+                left: "A".into(),
+                right: "D".into(),
+                a: "U".into(),
+                b: "I".into(),
+                x: "J".into(),
+                y: "K".into(),
+                l1: "O".into(),
+                r1: "L".into(),
+                l2: "Q".into(),
+                r2: "E".into(),
+                l3: "Z".into(),
+                r3: "X".into(),
+                start: "Enter".into(),
+                back: "Tab".into(),
+                rs_up: "".into(),
+                rs_down: "".into(),
+                rs_left: "".into(),
+                rs_right: "".into(),
+                dpad_up: "".into(),
+                dpad_down: "".into(),
+                dpad_left: "".into(),
+                dpad_right: "".into(),
+                guide: "".into(),
+            }
+        } else {
+            Self::default_for_slot(slot)
         }
     }
 
@@ -130,6 +318,15 @@ impl KeyMap {
             ("r2", &self.r2),
             ("start", &self.start),
             ("back", &self.back),
+            ("rsUp", &self.rs_up),
+            ("rsDown", &self.rs_down),
+            ("rsLeft", &self.rs_left),
+            ("rsRight", &self.rs_right),
+            ("dpadUp", &self.dpad_up),
+            ("dpadDown", &self.dpad_down),
+            ("dpadLeft", &self.dpad_left),
+            ("dpadRight", &self.dpad_right),
+            ("guide", &self.guide),
         ]
     }
 
@@ -139,8 +336,56 @@ impl KeyMap {
         for (i, (_, name)) in f.iter().enumerate() {
             bindings[i] = key_name_to_binding(name);
         }
+        // Preserve legacy behavior: when dpad_* is omitted/empty (""), inherit left-stick/main directional key.
+        // Explicit "Unbound" / "None" leaves D-pad detached.
+        let dpad_raw = [
+            &self.dpad_up,
+            &self.dpad_down,
+            &self.dpad_left,
+            &self.dpad_right,
+        ];
+        for idx in 0..4 {
+            if dpad_raw[idx].trim().is_empty() {
+                bindings[20 + idx] = bindings[idx];
+            }
+        }
         CompiledKeyMap { bindings }
     }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyMapConflict {
+    pub key: String,
+    pub owners: Vec<String>,
+}
+
+/// Detect duplicate keyboard bindings across up to 4 players (ignores empty/unbound and
+/// intentional self-fallback when `dpad*` is empty).
+pub fn detect_keymap_conflicts(maps: &[&KeyMap; MAX_PLAYERS]) -> Vec<KeyMapConflict> {
+    let mut by_binding: HashMap<KeyBinding, (String, Vec<String>)> = HashMap::new();
+    for (p_idx, map) in maps.iter().enumerate() {
+        for (field, raw) in map.fields() {
+            if raw.trim().is_empty() || is_unbound_name(raw) {
+                continue;
+            }
+            if let Some(binding) = key_name_to_binding(raw) {
+                let owner = format!("P{}:{field}", p_idx + 1);
+                by_binding
+                    .entry(binding)
+                    .or_insert_with(|| (raw.trim().to_string(), Vec::new()))
+                    .1
+                    .push(owner);
+            }
+        }
+    }
+    let mut conflicts: Vec<KeyMapConflict> = by_binding
+        .into_values()
+        .filter(|(_, owners)| owners.len() > 1)
+        .map(|(key, owners)| KeyMapConflict { key, owners })
+        .collect();
+    conflicts.sort_by(|a, b| a.key.cmp(&b.key));
+    conflicts
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -374,11 +619,14 @@ impl KeyboardBackend for NoopKeyboardBackend {
     }
 }
 
-/// Shared host keyboard state coordinating both Player 1 and Player 2 via reference counting.
-/// Zero heap allocations occur in the steady-state report path when keys do not change.
+/// Shared host keyboard state coordinating all 4 players via reference counting.
+/// Includes right-stick and trigger hysteresis so analog noise does not chatter keys.
 pub struct SharedKeyboardState {
     backend: Box<dyn KeyboardBackend>,
-    slot_held: [[Option<KeyBinding>; KEY_COUNT]; 2],
+    slot_held: [[Option<KeyBinding>; KEY_COUNT]; MAX_PLAYERS],
+    rs_dir_active: [[bool; 4]; MAX_PLAYERS],
+    lt_active: [bool; MAX_PLAYERS],
+    rt_active: [bool; MAX_PLAYERS],
     active_counts: HashMap<KeyBinding, u8>,
 }
 
@@ -386,8 +634,11 @@ impl SharedKeyboardState {
     pub fn new(backend: Box<dyn KeyboardBackend>) -> Self {
         Self {
             backend,
-            slot_held: [[None; KEY_COUNT]; 2],
-            active_counts: HashMap::with_capacity(32),
+            slot_held: [[None; KEY_COUNT]; MAX_PLAYERS],
+            rs_dir_active: [[false; 4]; MAX_PLAYERS],
+            lt_active: [false; MAX_PLAYERS],
+            rt_active: [false; MAX_PLAYERS],
+            active_counts: HashMap::with_capacity(64),
         }
     }
 
@@ -399,8 +650,6 @@ impl SharedKeyboardState {
         self.active_counts.keys().copied().collect()
     }
 
-    /// Compute desired key states from a report using a pre-compiled key map.
-    /// Digital thresholds match standard gameplay triggers and directional sticks.
     pub fn apply_report(
         &mut self,
         slot_idx: usize,
@@ -408,16 +657,69 @@ impl SharedKeyboardState {
         map: &CompiledKeyMap,
         deadzone: f32,
     ) -> Result<(), String> {
-        if slot_idx >= 2 {
+        self.apply_report_with_thresholds(slot_idx, report, map, deadzone, deadzone, 80)
+    }
+
+    pub fn apply_report_with_thresholds(
+        &mut self,
+        slot_idx: usize,
+        report: &GamepadReport,
+        map: &CompiledKeyMap,
+        left_deadzone: f32,
+        right_deadzone: f32,
+        trigger_threshold: u8,
+    ) -> Result<(), String> {
+        if slot_idx >= MAX_PLAYERS {
             return Ok(());
         }
-        let dz = (deadzone.clamp(0.05, 0.45) * 32767.0) as i16;
+        let ldz = (left_deadzone.clamp(0.05, 0.45) * 32767.0) as i16;
+        let r_enter = (right_deadzone.clamp(0.05, 0.45) * 32767.0) as i32;
+        let r_exit = ((r_enter as f32) * 0.72) as i32;
+
+        let prev_rs = self.rs_dir_active[slot_idx];
+        let rs_up = if prev_rs[0] {
+            report.thumb_ry as i32 > r_exit
+        } else {
+            report.thumb_ry as i32 > r_enter
+        };
+        let rs_down = if prev_rs[1] {
+            (report.thumb_ry as i32) < -r_exit
+        } else {
+            (report.thumb_ry as i32) < -r_enter
+        };
+        let rs_left = if prev_rs[2] {
+            (report.thumb_rx as i32) < -r_exit
+        } else {
+            (report.thumb_rx as i32) < -r_enter
+        };
+        let rs_right = if prev_rs[3] {
+            report.thumb_rx as i32 > r_exit
+        } else {
+            report.thumb_rx as i32 > r_enter
+        };
+        self.rs_dir_active[slot_idx] = [rs_up, rs_down, rs_left, rs_right];
+
+        let t_enter = trigger_threshold.clamp(10, 240);
+        let t_exit = t_enter.saturating_sub(15);
+        let lt_on = if self.lt_active[slot_idx] {
+            report.left_trigger > t_exit
+        } else {
+            report.left_trigger > t_enter
+        };
+        let rt_on = if self.rt_active[slot_idx] {
+            report.right_trigger > t_exit
+        } else {
+            report.right_trigger > t_enter
+        };
+        self.lt_active[slot_idx] = lt_on;
+        self.rt_active[slot_idx] = rt_on;
+
         let b = report.buttons;
         let active = [
-            (b & 0x0001) != 0 || report.thumb_ly > dz,
-            (b & 0x0002) != 0 || report.thumb_ly < -dz,
-            (b & 0x0004) != 0 || report.thumb_lx < -dz,
-            (b & 0x0008) != 0 || report.thumb_lx > dz,
+            report.thumb_ly > ldz,
+            report.thumb_ly < -ldz,
+            report.thumb_lx < -ldz,
+            report.thumb_lx > ldz,
             (b & 0x1000) != 0,
             (b & 0x2000) != 0,
             (b & 0x4000) != 0,
@@ -426,10 +728,19 @@ impl SharedKeyboardState {
             (b & 0x0200) != 0,
             (b & 0x0040) != 0,
             (b & 0x0080) != 0,
-            report.left_trigger > 80,
-            report.right_trigger > 80,
+            lt_on,
+            rt_on,
             (b & 0x0010) != 0,
             (b & 0x0020) != 0,
+            rs_up,
+            rs_down,
+            rs_left,
+            rs_right,
+            (b & 0x0001) != 0,
+            (b & 0x0002) != 0,
+            (b & 0x0004) != 0,
+            (b & 0x0008) != 0,
+            (b & 0x0400) != 0,
         ];
 
         let mut desired = [None; KEY_COUNT];
@@ -442,20 +753,22 @@ impl SharedKeyboardState {
     }
 
     pub fn release_slot(&mut self, slot_idx: usize) -> Result<(), String> {
-        if slot_idx >= 2 {
+        if slot_idx >= MAX_PLAYERS {
             return Ok(());
         }
+        self.rs_dir_active[slot_idx] = [false; 4];
+        self.lt_active[slot_idx] = false;
+        self.rt_active[slot_idx] = false;
         self.apply_slot_desired(slot_idx, [None; KEY_COUNT])
     }
 
     pub fn release_all(&mut self) -> Result<(), String> {
         let mut first_err = None;
-        if let Err(e) = self.release_slot(0) {
-            first_err = Some(e);
-        }
-        if let Err(e) = self.release_slot(1) {
-            if first_err.is_none() {
-                first_err = Some(e);
+        for slot in 0..MAX_PLAYERS {
+            if let Err(e) = self.release_slot(slot) {
+                if first_err.is_none() {
+                    first_err = Some(e);
+                }
             }
         }
         match first_err {
@@ -473,7 +786,6 @@ impl SharedKeyboardState {
             return Ok(());
         }
 
-        // Compute ref-count deltas for this slot's transition (previous -> desired).
         let mut deltas: Vec<(KeyBinding, i32)> = Vec::new();
         for i in 0..KEY_COUNT {
             let prev = self.slot_held[slot_idx][i];
@@ -497,9 +809,7 @@ impl SharedKeyboardState {
             }
         }
 
-        // Build OS events only when global count crosses 0 <-> >0.
         let mut os_events: Vec<KeyEvent> = Vec::new();
-        // Track proposed new active_counts without mutating until backend confirms.
         let mut temp_counts = self.active_counts.clone();
         for &(k, delta) in &deltas {
             if delta == 0 {
@@ -531,15 +841,13 @@ impl SharedKeyboardState {
             return Ok(());
         }
 
-        let res = self.backend.send_events(&os_events);
-        match res {
+        match self.backend.send_events(&os_events) {
             Ok(sent) if sent >= os_events.len() => {
                 self.active_counts = temp_counts;
                 self.slot_held[slot_idx] = desired;
                 Ok(())
             }
             Ok(sent) => {
-                // Partial injection: only commit the OS transitions actually delivered.
                 for ev in &os_events[..sent] {
                     if ev.key_up {
                         self.active_counts.remove(&ev.binding);
@@ -547,7 +855,6 @@ impl SharedKeyboardState {
                         self.active_counts.insert(ev.binding, 1);
                     }
                 }
-                // Clear slot_held for uncommitted keydowns so next report retries them.
                 for i in 0..KEY_COUNT {
                     if let Some(k) = desired[i] {
                         if self.active_counts.contains_key(&k) {
@@ -566,10 +873,7 @@ impl SharedKeyboardState {
                     os_events.len()
                 ))
             }
-            Err(e) => {
-                // Do not record failed events as pressed/released.
-                Err(e)
-            }
+            Err(e) => Err(e),
         }
     }
 }
@@ -590,9 +894,6 @@ mod tests {
             if let Some(limit) = self.fail_after {
                 let n = limit.min(events.len());
                 log.extend_from_slice(&events[..n]);
-                if n < events.len() {
-                    return Ok(n);
-                }
                 return Ok(n);
             }
             log.extend_from_slice(events);
@@ -629,22 +930,32 @@ mod tests {
     }
 
     #[test]
-    fn all_presets_compile_without_invalid_keys_and_p2_does_not_collide() {
+    fn all_four_default_presets_compile_with_zero_cross_player_conflicts() {
+        let p1 = KeyMap::player1_default();
+        let p2 = KeyMap::player2_default();
+        let p3 = KeyMap::player3_default();
+        let p4 = KeyMap::player4_default();
         for map in [
-            KeyMap::player1_default(),
-            KeyMap::player2_default(),
-            KeyMap::fifa_preset(),
-            KeyMap::blur_preset(),
+            &p1,
+            &p2,
+            &p3,
+            &p4,
+            &KeyMap::fifa_preset(),
+            &KeyMap::blur_preset(),
+            &KeyMap::fighting_preset(1),
+            &KeyMap::fighting_preset(2),
         ] {
             for (_, v) in map.fields() {
                 assert!(is_valid_key_name(v), "invalid preset key: {v}");
             }
         }
-        let p2 = KeyMap::player2_default().compile();
-        // Arrow Up/Down/Left/Right (0..4) must differ from Numpad bindings (4..16)
+        let conflicts = detect_keymap_conflicts(&[&p1, &p2, &p3, &p4]);
+        assert!(conflicts.is_empty(), "unexpected conflicts: {conflicts:?}");
+
+        let p2c = p2.compile();
         for dir in 0..4 {
-            let db = p2.bindings[dir].unwrap();
-            for (btn, slot) in p2.bindings.iter().enumerate().skip(4) {
+            let db = p2c.bindings[dir].unwrap();
+            for (btn, slot) in p2c.bindings.iter().enumerate().take(16).skip(4) {
                 if let Some(bb) = slot {
                     assert_ne!(db, *bb, "P2 dir {dir} collides with btn {btn}");
                 }
@@ -653,45 +964,111 @@ mod tests {
     }
 
     #[test]
-    fn shared_key_refcounting_across_both_players() {
+    fn shared_key_refcounting_across_four_players() {
         let log = Arc::new(Mutex::new(Vec::new()));
         let mut kb = SharedKeyboardState::new(Box::new(MockBackend {
             events: log.clone(),
             fail_after: None,
         }));
-        let mut m1 = KeyMap::player1_default();
-        m1.a = "Space".into();
-        let mut m2 = KeyMap::player2_default();
-        m2.a = "Space".into();
-        let c1 = m1.compile();
-        let c2 = m2.compile();
+        let mut maps = [
+            KeyMap::player1_default(),
+            KeyMap::player2_default(),
+            KeyMap::player3_default(),
+            KeyMap::player4_default(),
+        ];
+        for m in &mut maps {
+            m.a = "Space".into();
+        }
+        let compiled: [CompiledKeyMap; MAX_PLAYERS] = std::array::from_fn(|i| maps[i].compile());
         let space = key_name_to_binding("Space").unwrap();
 
         let press_a = GamepadReport {
             buttons: 0x1000,
             ..Default::default()
         };
-        let neutral = GamepadReport::default();
-
-        kb.apply_report(0, &press_a, &c1, 0.12).unwrap();
-        assert_eq!(kb.held_count(space), 1);
-        kb.apply_report(1, &press_a, &c2, 0.12).unwrap();
-        assert_eq!(kb.held_count(space), 2);
-        // Only ONE keydown emitted
+        for (i, c) in compiled.iter().enumerate() {
+            kb.apply_report(i, &press_a, c, 0.12).unwrap();
+            assert_eq!(kb.held_count(space), (i + 1) as u8);
+        }
         assert_eq!(log.lock().unwrap().len(), 1);
 
-        // P1 releases Space -> must stay held because P2 still holds it!
-        kb.apply_report(0, &neutral, &c1, 0.12).unwrap();
-        assert_eq!(kb.held_count(space), 1);
-        assert_eq!(log.lock().unwrap().len(), 1);
-
-        // P2 releases Space -> finally emit keyup
+        kb.release_slot(0).unwrap();
         kb.release_slot(1).unwrap();
+        kb.release_slot(2).unwrap();
+        assert_eq!(kb.held_count(space), 1);
+        assert_eq!(log.lock().unwrap().len(), 1);
+
+        kb.release_slot(3).unwrap();
         assert_eq!(kb.held_count(space), 0);
         let evs = log.lock().unwrap();
         assert_eq!(evs.len(), 2);
         assert!(!evs[0].key_up && evs[0].binding == space);
         assert!(evs[1].key_up && evs[1].binding == space);
+    }
+
+    #[test]
+    fn right_stick_hysteresis_and_independent_dpad_and_guide() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut kb = SharedKeyboardState::new(Box::new(MockBackend {
+            events: log.clone(),
+            fail_after: None,
+        }));
+        let mut m = KeyMap::player1_default();
+        m.rs_up = "I".into();
+        m.rs_right = "L".into();
+        m.dpad_up = "Up".into();
+        m.dpad_down = "Unbound".into();
+        m.guide = "G".into();
+        let c = m.compile();
+        let i_key = key_name_to_binding("I").unwrap();
+        let l_key = key_name_to_binding("L").unwrap();
+        let up_key = key_name_to_binding("Up").unwrap();
+        let g_key = key_name_to_binding("G").unwrap();
+
+        // Enter threshold (~0.20 * 32767 = 6553): 7000 turns on I & L.
+        kb.apply_report_with_thresholds(
+            0,
+            &GamepadReport {
+                thumb_rx: 7000,
+                thumb_ry: 7000,
+                buttons: 0x0001 | 0x0002 | 0x0400, // dpadUp + dpadDown(unbound) + guide
+                ..Default::default()
+            },
+            &c,
+            0.12,
+            0.20,
+            80,
+        )
+        .unwrap();
+        assert_eq!(kb.held_count(i_key), 1);
+        assert_eq!(kb.held_count(l_key), 1);
+        assert_eq!(kb.held_count(up_key), 1);
+        assert_eq!(kb.held_count(g_key), 1);
+
+        // Between exit (~4718) and enter (6553): stays held (hysteresis).
+        kb.apply_report_with_thresholds(
+            0,
+            &GamepadReport {
+                thumb_rx: 5500,
+                thumb_ry: 5500,
+                ..Default::default()
+            },
+            &c,
+            0.12,
+            0.20,
+            80,
+        )
+        .unwrap();
+        assert_eq!(kb.held_count(i_key), 1);
+        assert_eq!(kb.held_count(l_key), 1);
+        assert_eq!(kb.held_count(up_key), 0);
+        assert_eq!(kb.held_count(g_key), 0);
+
+        // Drop below exit threshold: releases right stick keys.
+        kb.apply_report_with_thresholds(0, &GamepadReport::default(), &c, 0.12, 0.20, 80)
+            .unwrap();
+        assert_eq!(kb.held_count(i_key), 0);
+        assert_eq!(kb.held_count(l_key), 0);
     }
 
     #[test]
@@ -731,7 +1108,6 @@ mod tests {
         let up = KEYEVENTF_KEYUP.0;
         let sc = KEYEVENTF_SCANCODE.0;
 
-        // Every extended vs non-extended pair must produce distinct (scan, extended_flag) tuples.
         for (ext_name, base_name) in [
             ("Up", "Numpad8"),
             ("Down", "Numpad2"),
@@ -757,7 +1133,6 @@ mod tests {
             );
             assert_ne!((e_scan_dn, e_flags_dn & ext), (b_scan_dn, b_flags_dn & ext));
 
-            // Extended bit must be preserved on key-up as well.
             let (e_scan_up, e_flags_up) = make(ext_name, true);
             let (b_scan_up, b_flags_up) = make(base_name, true);
             assert_eq!(e_scan_up, e_scan_dn);
@@ -766,7 +1141,6 @@ mod tests {
             assert!(b_flags_up & ext == 0 && b_flags_up & up != 0);
         }
 
-        // Navigation cluster & Numpad Divide must all carry KEYEVENTF_EXTENDEDKEY on down & up.
         for name in [
             "Insert",
             "Delete",
@@ -780,14 +1154,8 @@ mod tests {
             let (s_up, f_up) = make(name, true);
             assert_ne!(s_dn, 0, "{name} should resolve to a non-zero scan code");
             assert_eq!(s_dn, s_up);
-            assert!(
-                f_dn & sc != 0 && f_dn & ext != 0 && f_dn & up == 0,
-                "{name} down flags mismatch: {f_dn:#x}"
-            );
-            assert!(
-                f_up & sc != 0 && f_up & ext != 0 && f_up & up != 0,
-                "{name} up flags mismatch: {f_up:#x}"
-            );
+            assert!(f_dn & sc != 0 && f_dn & ext != 0 && f_dn & up == 0);
+            assert!(f_up & sc != 0 && f_up & ext != 0 && f_up & up != 0);
         }
     }
 
@@ -796,22 +1164,20 @@ mod tests {
     fn windows_send_input_executes_without_panic_and_reports_result() {
         let backend = WinKeyboardBackend::new();
         assert_eq!(backend.send_events(&[]).unwrap(), 0);
-        // Send a harmless key-up for F24 (unassigned on standard desktops).
-        // On interactive desktops SendInput returns Ok(1); in locked/Session 0 CI runners
-        // Windows may legitimately return 0 (Err("SendInput injected 0/1 ...")).
-        let f24_up = KeyEvent {
-            binding: KeyBinding {
-                vk: 0x87,
-                scan_override: None,
-                extended: false,
-            },
-            key_up: true,
+        let f24 = KeyBinding {
+            vk: 0x87,
+            scan_override: None,
+            extended: false,
         };
-        match backend.send_events(&[f24_up]) {
+        let res = backend.send_events(&[KeyEvent {
+            binding: f24,
+            key_up: true,
+        }]);
+        match res {
             Ok(n) => assert_eq!(n, 1),
             Err(e) => assert!(
                 e.contains("SendInput injected"),
-                "unexpected Win32 keyboard error: {e}"
+                "unexpected WinKeyboardBackend error: {e}"
             ),
         }
     }

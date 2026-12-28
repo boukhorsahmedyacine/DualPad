@@ -1,4 +1,5 @@
-use serde::Serialize;
+use crate::MAX_PLAYERS;
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -7,6 +8,39 @@ use std::time::{Duration, Instant};
 
 pub const MAX_CONTROL_QUEUE: usize = 16;
 pub const MAX_DIGITAL_QUEUE: usize = 64;
+
+/// Virtual controller emulation target exposed via ViGEmBus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum VirtualControllerKind {
+    #[default]
+    Xbox360,
+    DualShock4,
+}
+
+impl VirtualControllerKind {
+    pub fn as_mode_str(self) -> &'static str {
+        match self {
+            Self::Xbox360 => "xbox",
+            Self::DualShock4 => "ds4",
+        }
+    }
+
+    pub fn from_mode_str(s: &str) -> Option<Self> {
+        match s {
+            "xbox" => Some(Self::Xbox360),
+            "ds4" => Some(Self::DualShock4),
+            _ => None,
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Xbox360 => "Xbox 360 (XInput)",
+            Self::DualShock4 => "DualShock 4 (HID)",
+        }
+    }
+}
 
 /// Standard Xbox 360 / XInput report layout (exact 12-byte match with ViGEmBus XUSB_REPORT)
 #[repr(C)]
@@ -23,6 +57,163 @@ pub struct GamepadReport {
 }
 
 const _: () = assert!(std::mem::size_of::<GamepadReport>() == 12);
+
+/// Exact 10-byte match with ViGEmBus / ViGEmClient `DS4_REPORT` (natural C alignment = 2).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Ds4Report {
+    pub thumb_lx: u8,
+    pub thumb_ly: u8,
+    pub thumb_rx: u8,
+    pub thumb_ry: u8,
+    pub buttons: u16,
+    pub special: u8,
+    pub trigger_l: u8,
+    pub trigger_r: u8,
+    pub _pad: u8,
+}
+
+pub const DS4_DPAD_NORTH: u16 = 0;
+pub const DS4_DPAD_NORTHEAST: u16 = 1;
+pub const DS4_DPAD_EAST: u16 = 2;
+pub const DS4_DPAD_SOUTHEAST: u16 = 3;
+pub const DS4_DPAD_SOUTH: u16 = 4;
+pub const DS4_DPAD_SOUTHWEST: u16 = 5;
+pub const DS4_DPAD_WEST: u16 = 6;
+pub const DS4_DPAD_NORTHWEST: u16 = 7;
+pub const DS4_DPAD_NONE: u16 = 8;
+
+pub const DS4_BTN_SQUARE: u16 = 1 << 4;
+pub const DS4_BTN_CROSS: u16 = 1 << 5;
+pub const DS4_BTN_CIRCLE: u16 = 1 << 6;
+pub const DS4_BTN_TRIANGLE: u16 = 1 << 7;
+pub const DS4_BTN_L1: u16 = 1 << 8;
+pub const DS4_BTN_R1: u16 = 1 << 9;
+pub const DS4_BTN_L2_DIG: u16 = 1 << 10;
+pub const DS4_BTN_R2_DIG: u16 = 1 << 11;
+pub const DS4_BTN_SHARE: u16 = 1 << 12;
+pub const DS4_BTN_OPTIONS: u16 = 1 << 13;
+pub const DS4_BTN_L3: u16 = 1 << 14;
+pub const DS4_BTN_R3: u16 = 1 << 15;
+pub const DS4_SPECIAL_PS: u8 = 1 << 0;
+
+impl Default for Ds4Report {
+    fn default() -> Self {
+        Self {
+            thumb_lx: 0x80,
+            thumb_ly: 0x80,
+            thumb_rx: 0x80,
+            thumb_ry: 0x80,
+            buttons: DS4_DPAD_NONE,
+            special: 0,
+            trigger_l: 0,
+            trigger_r: 0,
+            _pad: 0,
+        }
+    }
+}
+
+const _: () = assert!(std::mem::size_of::<Ds4Report>() == 10);
+const _: () = assert!(std::mem::offset_of!(Ds4Report, buttons) == 4);
+const _: () = assert!(std::mem::offset_of!(Ds4Report, special) == 6);
+const _: () = assert!(std::mem::offset_of!(Ds4Report, trigger_l) == 7);
+const _: () = assert!(std::mem::offset_of!(Ds4Report, trigger_r) == 8);
+
+#[inline]
+fn x_axis_to_ds4(x: i16) -> u8 {
+    (((x as i32) + 32768) >> 8).clamp(0, 255) as u8
+}
+
+#[inline]
+fn y_axis_to_ds4(y: i16) -> u8 {
+    // Invert vertical axis: XInput +32767 is Up, DS4 0x00 is Up and 0xFF is Down.
+    let inv = (-(y as i32)).clamp(-32768, 32767);
+    ((inv + 32768) >> 8).clamp(0, 255) as u8
+}
+
+/// Convert canonical internal XInput-style `GamepadReport` into exact ViGEmBus `DS4_REPORT`.
+pub fn gamepad_report_to_ds4(report: GamepadReport) -> Ds4Report {
+    let b = report.buttons;
+    let mut up = (b & 0x0001) != 0;
+    let mut down = (b & 0x0002) != 0;
+    let mut left = (b & 0x0004) != 0;
+    let mut right = (b & 0x0008) != 0;
+    if up && down {
+        up = false;
+        down = false;
+    }
+    if left && right {
+        left = false;
+        right = false;
+    }
+    let dpad = match (up, right, down, left) {
+        (true, false, false, false) => DS4_DPAD_NORTH,
+        (true, true, false, false) => DS4_DPAD_NORTHEAST,
+        (false, true, false, false) => DS4_DPAD_EAST,
+        (false, true, true, false) => DS4_DPAD_SOUTHEAST,
+        (false, false, true, false) => DS4_DPAD_SOUTH,
+        (false, false, true, true) => DS4_DPAD_SOUTHWEST,
+        (false, false, false, true) => DS4_DPAD_WEST,
+        (true, false, false, true) => DS4_DPAD_NORTHWEST,
+        _ => DS4_DPAD_NONE,
+    };
+
+    let mut buttons = dpad;
+    if (b & 0x1000) != 0 {
+        buttons |= DS4_BTN_CROSS;
+    }
+    if (b & 0x2000) != 0 {
+        buttons |= DS4_BTN_CIRCLE;
+    }
+    if (b & 0x4000) != 0 {
+        buttons |= DS4_BTN_SQUARE;
+    }
+    if (b & 0x8000) != 0 {
+        buttons |= DS4_BTN_TRIANGLE;
+    }
+    if (b & 0x0100) != 0 {
+        buttons |= DS4_BTN_L1;
+    }
+    if (b & 0x0200) != 0 {
+        buttons |= DS4_BTN_R1;
+    }
+    if report.left_trigger > 0 {
+        buttons |= DS4_BTN_L2_DIG;
+    }
+    if report.right_trigger > 0 {
+        buttons |= DS4_BTN_R2_DIG;
+    }
+    if (b & 0x0020) != 0 {
+        buttons |= DS4_BTN_SHARE;
+    }
+    if (b & 0x0010) != 0 {
+        buttons |= DS4_BTN_OPTIONS;
+    }
+    if (b & 0x0040) != 0 {
+        buttons |= DS4_BTN_L3;
+    }
+    if (b & 0x0080) != 0 {
+        buttons |= DS4_BTN_R3;
+    }
+
+    let mut special = 0u8;
+    if (b & 0x0400) != 0 {
+        special |= DS4_SPECIAL_PS;
+    }
+
+    Ds4Report {
+        thumb_lx: x_axis_to_ds4(report.thumb_lx),
+        thumb_ly: y_axis_to_ds4(report.thumb_ly),
+        thumb_rx: x_axis_to_ds4(report.thumb_rx),
+        thumb_ry: y_axis_to_ds4(report.thumb_ry),
+        buttons,
+        special,
+        trigger_l: report.left_trigger,
+        trigger_r: report.right_trigger,
+        _pad: 0,
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -51,6 +242,27 @@ pub trait GamepadOutput: Send + Sync {
     fn slot_state(&self, slot: usize) -> ControllerReadyState;
     fn is_plugged(&self, slot: usize) -> bool;
     fn plug_in(&self, slot: usize) -> Result<(), String>;
+    fn plug_in_kind(&self, slot: usize, _kind: VirtualControllerKind) -> Result<(), String> {
+        self.plug_in(slot)
+    }
+    fn replace_controller(
+        &self,
+        slot: usize,
+        generation: u64,
+        kind: VirtualControllerKind,
+    ) -> Result<(), String> {
+        let _ = self.unplug_generation(slot, generation);
+        self.plug_in_kind(slot, kind)
+    }
+    fn slot_kind(&self, _slot: usize) -> Option<VirtualControllerKind> {
+        None
+    }
+    fn xinput_user_index(&self, _slot: usize) -> Option<u32> {
+        None
+    }
+    fn queue_overflow_drops(&self, _slot: usize) -> u64 {
+        0
+    }
     fn unplug(&self, slot: usize) -> Result<(), String>;
     fn submit_report(&self, slot: usize, report: GamepadReport) -> Result<(), String>;
     fn begin_generation(&self, _slot: usize, _generation: u64) -> Result<(), String> {
@@ -80,21 +292,46 @@ pub trait GamepadOutput: Send + Sync {
 pub trait SlotBackend: Send + Sync + 'static {
     type Ctx;
     fn create_slot_ctx(&self, slot: usize) -> Result<Self::Ctx, String>;
-    fn plug_in(&self, slot: usize, ctx: &mut Self::Ctx) -> Result<(), String>;
+    fn plug_in(
+        &self,
+        slot: usize,
+        ctx: &mut Self::Ctx,
+        kind: VirtualControllerKind,
+    ) -> Result<(), String>;
     fn unplug(&self, slot: usize, ctx: &mut Self::Ctx) -> Result<(), String>;
     fn submit_report(
         &self,
         slot: usize,
         ctx: &mut Self::Ctx,
+        kind: VirtualControllerKind,
         report: GamepadReport,
     ) -> Result<(), String>;
+    fn query_xinput_user_index(
+        &self,
+        _slot: usize,
+        _ctx: &mut Self::Ctx,
+        _kind: VirtualControllerKind,
+    ) -> Option<u32> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ControlOp {
-    PlugIn { gen: u64 },
-    Neutralize { gen: u64 },
-    Unplug { gen: u64 },
+    PlugIn {
+        gen: u64,
+        kind: VirtualControllerKind,
+    },
+    Replace {
+        gen: u64,
+        kind: VirtualControllerKind,
+    },
+    Neutralize {
+        gen: u64,
+    },
+    Unplug {
+        gen: u64,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -129,6 +366,8 @@ fn is_digital_transition(prev: Option<GamepadReport>, next: GamepadReport) -> bo
 struct QueuedSlot {
     queue: Arc<(Mutex<SlotQueueState>, Condvar)>,
     plugged: Arc<AtomicBool>,
+    kind: Arc<Mutex<Option<VirtualControllerKind>>>,
+    xinput_index: Arc<Mutex<Option<u32>>>,
     state: Arc<Mutex<ControllerReadyState>>,
     worker_join: Mutex<Option<JoinHandle<()>>>,
 }
@@ -139,12 +378,13 @@ enum NextWork {
     Report(GamepadReport),
 }
 
-/// Portable per-slot worker manager that preserves digital button/trigger transitions in bounded
-/// FIFO queues, coalesces obsolete analog positions, enforces session/generation ownership, and
-/// lets neutralize/unplug/shutdown preempt stale gameplay reports.
+/// Portable per-slot worker manager (4 independent threads) that preserves digital button/trigger
+/// transitions in bounded FIFO queues, coalesces obsolete analog positions, enforces generation
+/// ownership, supports live Xbox 360 / DualShock 4 replacement, and lets neutralize/unplug/shutdown
+/// preempt stale gameplay reports.
 pub struct QueuedVigemManager<B: SlotBackend> {
     driver_state: Arc<Mutex<DriverState>>,
-    slots: [QueuedSlot; 2],
+    slots: [QueuedSlot; MAX_PLAYERS],
     rumble_cb: Arc<Mutex<Option<RumbleCallback>>>,
     state_cb: Arc<Mutex<Option<SlotStateCallback>>>,
     shutdown_done: AtomicBool,
@@ -160,10 +400,14 @@ impl<B: SlotBackend> QueuedVigemManager<B> {
         let make_slot = |slot_idx: usize| {
             let queue = Arc::new((Mutex::new(SlotQueueState::default()), Condvar::new()));
             let plugged = Arc::new(AtomicBool::new(false));
+            let kind_arc: Arc<Mutex<Option<VirtualControllerKind>>> = Arc::new(Mutex::new(None));
+            let xinput_arc: Arc<Mutex<Option<u32>>> = Arc::new(Mutex::new(None));
             let state = Arc::new(Mutex::new(ControllerReadyState::Unplugged));
 
             let q_clone = queue.clone();
             let p_clone = plugged.clone();
+            let k_clone = kind_arc.clone();
+            let xi_clone = xinput_arc.clone();
             let s_clone = state.clone();
             let ds_clone = driver_state.clone();
             let scb_clone = state_cb.clone();
@@ -187,6 +431,7 @@ impl<B: SlotBackend> QueuedVigemManager<B> {
                             return;
                         }
                     };
+                    let mut active_kind = VirtualControllerKind::Xbox360;
                     let (lock, cvar) = &*q_clone;
                     loop {
                         let work = {
@@ -200,7 +445,8 @@ impl<B: SlotBackend> QueuedVigemManager<B> {
                                 }
                                 if let Some(cmd) = g.control_cmds.pop_front() {
                                     let valid = match cmd {
-                                        ControlOp::PlugIn { gen } => gen >= g.generation,
+                                        ControlOp::PlugIn { gen, .. } => gen >= g.generation,
+                                        ControlOp::Replace { gen, .. } => gen >= g.generation,
                                         ControlOp::Neutralize { gen } => gen >= g.generation,
                                         ControlOp::Unplug { .. } => true,
                                     };
@@ -234,25 +480,81 @@ impl<B: SlotBackend> QueuedVigemManager<B> {
                                     let _ = backend_clone.submit_report(
                                         slot_idx,
                                         &mut ctx,
+                                        active_kind,
                                         GamepadReport::default(),
                                     );
                                     let _ = backend_clone.unplug(slot_idx, &mut ctx);
                                     p_clone.store(false, Ordering::Release);
                                 }
+                                *k_clone.lock().unwrap() = None;
+                                *xi_clone.lock().unwrap() = None;
                                 set_state(ControllerReadyState::Unplugged);
                                 let mut g = lock.lock().unwrap();
                                 g.busy = false;
                                 cvar.notify_all();
                                 break;
                             }
-                            NextWork::Control(ControlOp::PlugIn { .. }) => {
-                                if p_clone.load(Ordering::Acquire) {
+                            NextWork::Control(ControlOp::PlugIn { kind, .. }) => {
+                                if p_clone.load(Ordering::Acquire) && active_kind == kind {
                                     set_state(ControllerReadyState::Ready);
                                     continue;
                                 }
+                                if p_clone.load(Ordering::Acquire) {
+                                    let _ = backend_clone.submit_report(
+                                        slot_idx,
+                                        &mut ctx,
+                                        active_kind,
+                                        GamepadReport::default(),
+                                    );
+                                    let _ = backend_clone.unplug(slot_idx, &mut ctx);
+                                    p_clone.store(false, Ordering::Release);
+                                    *k_clone.lock().unwrap() = None;
+                                    *xi_clone.lock().unwrap() = None;
+                                }
                                 set_state(ControllerReadyState::Initializing);
-                                match backend_clone.plug_in(slot_idx, &mut ctx) {
+                                match backend_clone.plug_in(slot_idx, &mut ctx, kind) {
                                     Ok(()) => {
+                                        active_kind = kind;
+                                        *k_clone.lock().unwrap() = Some(kind);
+                                        *xi_clone.lock().unwrap() = backend_clone
+                                            .query_xinput_user_index(slot_idx, &mut ctx, kind);
+                                        p_clone.store(true, Ordering::Release);
+                                        *ds_clone.lock().unwrap() = DriverState::Ready;
+                                        set_state(ControllerReadyState::Ready);
+                                    }
+                                    Err(msg) => {
+                                        *ds_clone.lock().unwrap() = DriverState::Error(msg.clone());
+                                        set_state(ControllerReadyState::Error(msg));
+                                    }
+                                }
+                            }
+                            NextWork::Control(ControlOp::Replace { kind, .. }) => {
+                                set_state(ControllerReadyState::Initializing);
+                                if p_clone.load(Ordering::Acquire) {
+                                    let _ = backend_clone.submit_report(
+                                        slot_idx,
+                                        &mut ctx,
+                                        active_kind,
+                                        GamepadReport::default(),
+                                    );
+                                    if let Err(msg) = backend_clone.unplug(slot_idx, &mut ctx) {
+                                        *ds_clone.lock().unwrap() = DriverState::Error(msg.clone());
+                                        set_state(ControllerReadyState::Error(msg));
+                                        p_clone.store(false, Ordering::Release);
+                                        *k_clone.lock().unwrap() = None;
+                                        *xi_clone.lock().unwrap() = None;
+                                        continue;
+                                    }
+                                    p_clone.store(false, Ordering::Release);
+                                    *k_clone.lock().unwrap() = None;
+                                    *xi_clone.lock().unwrap() = None;
+                                }
+                                match backend_clone.plug_in(slot_idx, &mut ctx, kind) {
+                                    Ok(()) => {
+                                        active_kind = kind;
+                                        *k_clone.lock().unwrap() = Some(kind);
+                                        *xi_clone.lock().unwrap() = backend_clone
+                                            .query_xinput_user_index(slot_idx, &mut ctx, kind);
                                         p_clone.store(true, Ordering::Release);
                                         *ds_clone.lock().unwrap() = DriverState::Ready;
                                         set_state(ControllerReadyState::Ready);
@@ -268,6 +570,7 @@ impl<B: SlotBackend> QueuedVigemManager<B> {
                                     if let Err(msg) = backend_clone.submit_report(
                                         slot_idx,
                                         &mut ctx,
+                                        active_kind,
                                         GamepadReport::default(),
                                     ) {
                                         *ds_clone.lock().unwrap() = DriverState::Error(msg.clone());
@@ -280,6 +583,7 @@ impl<B: SlotBackend> QueuedVigemManager<B> {
                                     let _ = backend_clone.submit_report(
                                         slot_idx,
                                         &mut ctx,
+                                        active_kind,
                                         GamepadReport::default(),
                                     );
                                     if let Err(msg) = backend_clone.unplug(slot_idx, &mut ctx) {
@@ -288,15 +592,20 @@ impl<B: SlotBackend> QueuedVigemManager<B> {
                                     }
                                     p_clone.store(false, Ordering::Release);
                                 }
+                                *k_clone.lock().unwrap() = None;
+                                *xi_clone.lock().unwrap() = None;
                                 set_state(ControllerReadyState::Unplugged);
                             }
                             NextWork::Report(rep) => {
                                 if !p_clone.load(Ordering::Acquire) {
                                     continue;
                                 }
-                                if let Err(msg) =
-                                    backend_clone.submit_report(slot_idx, &mut ctx, rep)
-                                {
+                                if let Err(msg) = backend_clone.submit_report(
+                                    slot_idx,
+                                    &mut ctx,
+                                    active_kind,
+                                    rep,
+                                ) {
                                     *ds_clone.lock().unwrap() = DriverState::Error(msg.clone());
                                     set_state(ControllerReadyState::Error(msg));
                                 }
@@ -309,12 +618,14 @@ impl<B: SlotBackend> QueuedVigemManager<B> {
             QueuedSlot {
                 queue,
                 plugged,
+                kind: kind_arc,
+                xinput_index: xinput_arc,
                 state,
                 worker_join: Mutex::new(worker_join),
             }
         };
 
-        let slots = [make_slot(0), make_slot(1)];
+        let slots: [QueuedSlot; MAX_PLAYERS] = std::array::from_fn(make_slot);
         Self {
             driver_state,
             slots,
@@ -327,6 +638,10 @@ impl<B: SlotBackend> QueuedVigemManager<B> {
 
     pub fn plugged_atomic(&self, slot: usize) -> Option<Arc<AtomicBool>> {
         self.slots.get(slot).map(|s| s.plugged.clone())
+    }
+
+    pub fn kind_arc(&self, slot: usize) -> Option<Arc<Mutex<Option<VirtualControllerKind>>>> {
+        self.slots.get(slot).map(|s| s.kind.clone())
     }
 
     pub fn rumble_cb_arc(&self) -> Arc<Mutex<Option<RumbleCallback>>> {
@@ -402,7 +717,25 @@ impl<B: SlotBackend> GamepadOutput for QueuedVigemManager<B> {
             .unwrap_or(false)
     }
 
+    fn slot_kind(&self, slot: usize) -> Option<VirtualControllerKind> {
+        self.slots.get(slot).and_then(|s| *s.kind.lock().unwrap())
+    }
+
+    fn xinput_user_index(&self, slot: usize) -> Option<u32> {
+        self.slots
+            .get(slot)
+            .and_then(|s| *s.xinput_index.lock().unwrap())
+    }
+
+    fn queue_overflow_drops(&self, slot: usize) -> u64 {
+        self.overflow_drops(slot)
+    }
+
     fn plug_in(&self, slot: usize) -> Result<(), String> {
+        self.plug_in_kind(slot, VirtualControllerKind::Xbox360)
+    }
+
+    fn plug_in_kind(&self, slot: usize, kind: VirtualControllerKind) -> Result<(), String> {
         let Some(sc) = self.slots.get(slot) else {
             return Err("Invalid player slot".to_string());
         };
@@ -412,18 +745,60 @@ impl<B: SlotBackend> GamepadOutput for QueuedVigemManager<B> {
             return Err("ViGEm manager is shutting down".to_string());
         }
         let target_gen = g.generation;
+        let current_kind = *sc.kind.lock().unwrap();
         let pending_plug_same_gen = g
             .control_cmds
             .iter()
-            .any(|c| matches!(c, ControlOp::PlugIn { gen } if *gen == target_gen));
+            .any(|c| matches!(c, ControlOp::PlugIn { gen, kind: k } | ControlOp::Replace { gen, kind: k } if *gen == target_gen && *k == kind));
         let pending_unplug = g
             .control_cmds
             .iter()
             .any(|c| matches!(c, ControlOp::Unplug { .. }));
-        if !pending_plug_same_gen && (!sc.plugged.load(Ordering::Acquire) || pending_unplug) {
-            Self::push_control(&mut g, ControlOp::PlugIn { gen: target_gen });
+        if !pending_plug_same_gen
+            && (!sc.plugged.load(Ordering::Acquire) || current_kind != Some(kind) || pending_unplug)
+        {
+            Self::push_control(
+                &mut g,
+                ControlOp::PlugIn {
+                    gen: target_gen,
+                    kind,
+                },
+            );
             cvar.notify_one();
         }
+        Ok(())
+    }
+
+    fn replace_controller(
+        &self,
+        slot: usize,
+        generation: u64,
+        kind: VirtualControllerKind,
+    ) -> Result<(), String> {
+        let Some(sc) = self.slots.get(slot) else {
+            return Err("Invalid player slot".to_string());
+        };
+        let (lock, cvar) = &*sc.queue;
+        let mut g = lock.lock().unwrap();
+        if g.shutdown {
+            return Err("ViGEm manager is shutting down".to_string());
+        }
+        if generation < g.generation {
+            return Ok(());
+        }
+        g.generation = generation;
+        g.digital_reports.clear();
+        g.latest_analog = None;
+        g.last_enqueued = None;
+        g.control_cmds.clear();
+        Self::push_control(
+            &mut g,
+            ControlOp::Replace {
+                gen: generation,
+                kind,
+            },
+        );
+        cvar.notify_one();
         Ok(())
     }
 
@@ -541,7 +916,6 @@ impl<B: SlotBackend> GamepadOutput for QueuedVigemManager<B> {
                 gen: generation,
                 report,
             });
-            // Newer digital report carries newer analog axes too.
             g.latest_analog = None;
         } else {
             g.latest_analog = Some(QueuedReport {
@@ -651,12 +1025,15 @@ pub struct MockVigemManager {
 
 struct MockInner {
     driver_state: DriverState,
-    plugged: [bool; 2],
-    generations: [u64; 2],
-    slot_states: [ControllerReadyState; 2],
-    reports: [Vec<GamepadReport>; 2],
-    plug_count: [u32; 2],
-    unplug_count: [u32; 2],
+    plugged: [bool; MAX_PLAYERS],
+    kinds: [Option<VirtualControllerKind>; MAX_PLAYERS],
+    xinput_indices: [Option<u32>; MAX_PLAYERS],
+    generations: [u64; MAX_PLAYERS],
+    slot_states: [ControllerReadyState; MAX_PLAYERS],
+    reports: [Vec<GamepadReport>; MAX_PLAYERS],
+    ds4_reports: [Vec<Ds4Report>; MAX_PLAYERS],
+    plug_count: [u32; MAX_PLAYERS],
+    unplug_count: [u32; MAX_PLAYERS],
     fail_plug: Option<String>,
     fail_report: Option<String>,
     plug_delay: Duration,
@@ -673,15 +1050,15 @@ impl MockVigemManager {
             available,
             inner: Mutex::new(MockInner {
                 driver_state,
-                plugged: [false, false],
-                generations: [0, 0],
-                slot_states: [
-                    ControllerReadyState::Unplugged,
-                    ControllerReadyState::Unplugged,
-                ],
-                reports: [Vec::new(), Vec::new()],
-                plug_count: [0, 0],
-                unplug_count: [0, 0],
+                plugged: [false; MAX_PLAYERS],
+                kinds: [None; MAX_PLAYERS],
+                xinput_indices: [None; MAX_PLAYERS],
+                generations: [0; MAX_PLAYERS],
+                slot_states: std::array::from_fn(|_| ControllerReadyState::Unplugged),
+                reports: std::array::from_fn(|_| Vec::new()),
+                ds4_reports: std::array::from_fn(|_| Vec::new()),
+                plug_count: [0; MAX_PLAYERS],
+                unplug_count: [0; MAX_PLAYERS],
                 fail_plug: None,
                 fail_report: None,
                 plug_delay: Duration::ZERO,
@@ -705,6 +1082,10 @@ impl MockVigemManager {
 
     pub fn last_report(&self, slot: usize) -> Option<GamepadReport> {
         self.inner.lock().unwrap().reports[slot].last().copied()
+    }
+
+    pub fn last_ds4_report(&self, slot: usize) -> Option<Ds4Report> {
+        self.inner.lock().unwrap().ds4_reports[slot].last().copied()
     }
 
     pub fn report_count(&self, slot: usize) -> usize {
@@ -752,8 +1133,32 @@ impl GamepadOutput for MockVigemManager {
             .unwrap_or(false)
     }
 
+    fn slot_kind(&self, slot: usize) -> Option<VirtualControllerKind> {
+        self.inner
+            .lock()
+            .unwrap()
+            .kinds
+            .get(slot)
+            .copied()
+            .flatten()
+    }
+
+    fn xinput_user_index(&self, slot: usize) -> Option<u32> {
+        self.inner
+            .lock()
+            .unwrap()
+            .xinput_indices
+            .get(slot)
+            .copied()
+            .flatten()
+    }
+
     fn plug_in(&self, slot: usize) -> Result<(), String> {
-        if slot >= 2 {
+        self.plug_in_kind(slot, VirtualControllerKind::Xbox360)
+    }
+
+    fn plug_in_kind(&self, slot: usize, kind: VirtualControllerKind) -> Result<(), String> {
+        if slot >= MAX_PLAYERS {
             return Err("Invalid slot".to_string());
         }
         let delay = self.inner.lock().unwrap().plug_delay;
@@ -771,8 +1176,21 @@ impl GamepadOutput for MockVigemManager {
             }
             return Err(err);
         }
+        if g.plugged[slot] && g.kinds[slot] != Some(kind) {
+            g.unplug_count[slot] += 1;
+            g.plugged[slot] = false;
+            g.kinds[slot] = None;
+            g.xinput_indices[slot] = None;
+        }
         if !g.plugged[slot] {
             g.plugged[slot] = true;
+            g.kinds[slot] = Some(kind);
+            g.xinput_indices[slot] = if kind == VirtualControllerKind::Xbox360 {
+                // Allocate lowest unused simulated XInput slot (0..4).
+                (0..MAX_PLAYERS as u32).find(|idx| !g.xinput_indices.contains(&Some(*idx)))
+            } else {
+                None
+            };
             g.plug_count[slot] += 1;
         }
         g.slot_states[slot] = ControllerReadyState::Ready;
@@ -784,13 +1202,25 @@ impl GamepadOutput for MockVigemManager {
         Ok(())
     }
 
+    fn replace_controller(
+        &self,
+        slot: usize,
+        generation: u64,
+        kind: VirtualControllerKind,
+    ) -> Result<(), String> {
+        let _ = self.unplug_generation(slot, generation);
+        self.plug_in_kind(slot, kind)
+    }
+
     fn unplug(&self, slot: usize) -> Result<(), String> {
-        if slot >= 2 {
+        if slot >= MAX_PLAYERS {
             return Ok(());
         }
         let mut g = self.inner.lock().unwrap();
         if g.plugged[slot] {
             g.plugged[slot] = false;
+            g.kinds[slot] = None;
+            g.xinput_indices[slot] = None;
             g.unplug_count[slot] += 1;
         }
         g.slot_states[slot] = ControllerReadyState::Unplugged;
@@ -803,7 +1233,7 @@ impl GamepadOutput for MockVigemManager {
     }
 
     fn submit_report(&self, slot: usize, report: GamepadReport) -> Result<(), String> {
-        if slot >= 2 {
+        if slot >= MAX_PLAYERS {
             return Ok(());
         }
         let mut g = self.inner.lock().unwrap();
@@ -820,11 +1250,14 @@ impl GamepadOutput for MockVigemManager {
             return Ok(());
         }
         g.reports[slot].push(report);
+        if g.kinds[slot] == Some(VirtualControllerKind::DualShock4) {
+            g.ds4_reports[slot].push(gamepad_report_to_ds4(report));
+        }
         Ok(())
     }
 
     fn begin_generation(&self, slot: usize, generation: u64) -> Result<(), String> {
-        if slot < 2 {
+        if slot < MAX_PLAYERS {
             let mut g = self.inner.lock().unwrap();
             if generation > g.generations[slot] {
                 g.generations[slot] = generation;
@@ -834,7 +1267,7 @@ impl GamepadOutput for MockVigemManager {
     }
 
     fn neutralize(&self, slot: usize, generation: u64) -> Result<(), String> {
-        if slot < 2 {
+        if slot < MAX_PLAYERS {
             let mut g = self.inner.lock().unwrap();
             if generation < g.generations[slot] {
                 return Ok(());
@@ -842,13 +1275,16 @@ impl GamepadOutput for MockVigemManager {
             g.generations[slot] = generation;
             if g.plugged[slot] {
                 g.reports[slot].push(GamepadReport::default());
+                if g.kinds[slot] == Some(VirtualControllerKind::DualShock4) {
+                    g.ds4_reports[slot].push(Ds4Report::default());
+                }
             }
         }
         Ok(())
     }
 
     fn unplug_generation(&self, slot: usize, generation: u64) -> Result<(), String> {
-        if slot < 2 {
+        if slot < MAX_PLAYERS {
             let mut g = self.inner.lock().unwrap();
             if generation < g.generations[slot] {
                 return Ok(());
@@ -856,6 +1292,9 @@ impl GamepadOutput for MockVigemManager {
             g.generations[slot] = generation;
             if g.plugged[slot] {
                 g.reports[slot].push(GamepadReport::default());
+                if g.kinds[slot] == Some(VirtualControllerKind::DualShock4) {
+                    g.ds4_reports[slot].push(Ds4Report::default());
+                }
             }
             drop(g);
             return self.unplug(slot);
@@ -869,7 +1308,7 @@ impl GamepadOutput for MockVigemManager {
         generation: u64,
         report: GamepadReport,
     ) -> Result<(), String> {
-        if slot < 2 {
+        if slot < MAX_PLAYERS {
             let mut g = self.inner.lock().unwrap();
             if generation < g.generations[slot] {
                 return Ok(());
@@ -890,17 +1329,20 @@ impl GamepadOutput for MockVigemManager {
     }
 
     fn shutdown(&self) {
-        let _ = self.unplug(0);
-        let _ = self.unplug(1);
+        for slot in 0..MAX_PLAYERS {
+            let _ = self.unplug(slot);
+        }
     }
 }
 
 #[cfg(windows)]
 mod win_vigem {
     use super::{
-        ControllerReadyState, DriverState, GamepadOutput, GamepadReport, QueuedVigemManager,
-        RumbleCallback, SlotBackend, SlotStateCallback,
+        gamepad_report_to_ds4, ControllerReadyState, DriverState, Ds4Report, GamepadOutput,
+        GamepadReport, QueuedVigemManager, RumbleCallback, SlotBackend, SlotStateCallback,
+        VirtualControllerKind,
     };
+    use crate::MAX_PLAYERS;
     use std::ffi::c_void;
     use std::mem::size_of;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -979,9 +1421,34 @@ mod win_vigem {
         METHOD_BUFFERED,
         FILE_WRITE_DATA,
     );
+    const IOCTL_DS4_SUBMIT_REPORT: u32 = ctl_code(
+        FILE_DEVICE_BUS_EXTENDER,
+        IOCTL_VIGEM_BASE + 0x202,
+        METHOD_BUFFERED,
+        FILE_WRITE_DATA,
+    );
+    const IOCTL_DS4_REQUEST_NOTIFICATION: u32 = ctl_code(
+        FILE_DEVICE_BUS_EXTENDER,
+        IOCTL_VIGEM_BASE + 0x203,
+        METHOD_BUFFERED,
+        FILE_WRITE_DATA,
+    );
+    const IOCTL_XUSB_GET_USER_INDEX: u32 = ctl_code(
+        FILE_DEVICE_BUS_EXTENDER,
+        IOCTL_VIGEM_BASE + 0x206,
+        METHOD_BUFFERED,
+        FILE_READ_DATA | FILE_WRITE_DATA,
+    );
 
     const VIGEM_COMMON_VERSION: u32 = 0x0001;
     const TARGET_XBOX360_WIRED: u32 = 0;
+    const TARGET_DUALSHOCK4_WIRED: u32 = 2;
+
+    const XBOX_VID: u16 = 0x045E;
+    const XBOX_PID: u16 = 0x028E;
+    const SONY_VID: u16 = 0x054C;
+    const DS4_PID_REV1: u16 = 0x05C4;
+    const DS4_PID_REV2: u16 = 0x09CC;
 
     #[repr(C)]
     struct VigemCheckVersion {
@@ -1026,12 +1493,46 @@ mod win_vigem {
         led_number: u8,
     }
 
+    #[repr(C)]
+    struct XusbGetUserIndex {
+        size: u32,
+        serial_no: u32,
+        user_index: u32,
+    }
+
+    #[repr(C)]
+    struct Ds4OutputReport {
+        small_motor: u8,
+        large_motor: u8,
+        red: u8,
+        green: u8,
+        blue: u8,
+    }
+
+    #[repr(C)]
+    struct Ds4RequestNotification {
+        size: u32,
+        serial_no: u32,
+        report: Ds4OutputReport,
+    }
+
+    #[repr(C)]
+    struct Ds4SubmitReport {
+        size: u32,
+        serial_no: u32,
+        report: Ds4Report,
+    }
+
     const _: () = assert!(size_of::<VigemCheckVersion>() == 8);
     const _: () = assert!(size_of::<VigemPluginTarget>() == 16);
     const _: () = assert!(size_of::<VigemUnplugTarget>() == 8);
     const _: () = assert!(size_of::<VigemWaitDeviceReady>() == 8);
     const _: () = assert!(size_of::<XusbSubmitReport>() == 20);
     const _: () = assert!(size_of::<XusbRequestNotification>() == 12);
+    const _: () = assert!(size_of::<XusbGetUserIndex>() == 12);
+    const _: () = assert!(size_of::<Ds4OutputReport>() == 5);
+    const _: () = assert!(size_of::<Ds4RequestNotification>() == 16);
+    const _: () = assert!(size_of::<Ds4SubmitReport>() == 20);
 
     struct SendHandle(HANDLE);
     // SAFETY: Kernel file handles opened with FILE_FLAG_OVERLAPPED are process-wide and safe to
@@ -1050,7 +1551,7 @@ mod win_vigem {
         }
     }
 
-    /// Reusable manual-reset Win32 event for overlapped I/O (avoids kernel handle churn per report).
+    /// Reusable manual-reset Win32 event for overlapped I/O.
     struct ManualResetEvent(HANDLE);
 
     impl ManualResetEvent {
@@ -1076,11 +1577,6 @@ mod win_vigem {
         }
     }
 
-    /// Execute an overlapped IOCTL with optional cancellation/timeout support.
-    ///
-    /// # Safety
-    /// `in_ptr` must be valid for reads of `in_len` bytes, and if `out_ptr` is `Some`, it must be
-    /// valid for writes of `out_len` bytes until the kernel I/O completes or is canceled below.
     #[allow(clippy::too_many_arguments)]
     unsafe fn ioctl_overlapped_cancellable(
         handle: HANDLE,
@@ -1213,7 +1709,6 @@ mod win_vigem {
                     continue;
                 }
 
-                // Allocate aligned storage (u64 alignment >= align_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>()).
                 let words = (req_size as usize).div_ceil(size_of::<u64>()) + 2;
                 let mut aligned_buf: Vec<u64> = vec![0u64; words];
                 let detail = aligned_buf.as_mut_ptr() as *mut SP_DEVICE_INTERFACE_DETAIL_DATA_W;
@@ -1309,14 +1804,31 @@ mod win_vigem {
             ManualResetEvent::new()
         }
 
-        fn plug_in(&self, slot: usize, ev: &mut Self::Ctx) -> Result<(), String> {
+        fn plug_in(
+            &self,
+            slot: usize,
+            ev: &mut Self::Ctx,
+            kind: VirtualControllerKind,
+        ) -> Result<(), String> {
             let serial = (slot + 1) as u32;
+            let (target_type, vendor_id, product_id) = match kind {
+                VirtualControllerKind::Xbox360 => (TARGET_XBOX360_WIRED, XBOX_VID, XBOX_PID),
+                VirtualControllerKind::DualShock4 => (
+                    TARGET_DUALSHOCK4_WIRED,
+                    SONY_VID,
+                    if slot.is_multiple_of(2) {
+                        DS4_PID_REV1
+                    } else {
+                        DS4_PID_REV2
+                    },
+                ),
+            };
             let plugin = VigemPluginTarget {
                 size: size_of::<VigemPluginTarget>() as u32,
                 serial_no: serial,
-                target_type: TARGET_XBOX360_WIRED,
-                vendor_id: 0x045E,
-                product_id: 0x028E,
+                target_type,
+                vendor_id,
+                product_id,
             };
             // SAFETY: `plugin` stays alive until overlapped IOCTL returns.
             let res = unsafe {
@@ -1371,12 +1883,18 @@ mod win_vigem {
                                 2000,
                             );
                         }
-                        return Err(format!("ViGEm P{serial} readiness failed: {e}"));
+                        return Err(format!(
+                            "ViGEm P{serial} ({}) readiness failed: {e}",
+                            kind.display_name()
+                        ));
                     }
                     Ok(())
                 }
                 Ok(None) => Err(format!("ViGEm P{serial} plug-in canceled")),
-                Err(e) => Err(format!("ViGEm P{serial} plug-in failed: {e}")),
+                Err(e) => Err(format!(
+                    "ViGEm P{serial} ({}) plug-in failed: {e}",
+                    kind.display_name()
+                )),
             }
         }
 
@@ -1407,37 +1925,99 @@ mod win_vigem {
             &self,
             slot: usize,
             ev: &mut Self::Ctx,
+            kind: VirtualControllerKind,
             report: GamepadReport,
         ) -> Result<(), String> {
             let serial = (slot + 1) as u32;
-            let submit = XusbSubmitReport {
-                size: size_of::<XusbSubmitReport>() as u32,
+            match kind {
+                VirtualControllerKind::Xbox360 => {
+                    let submit = XusbSubmitReport {
+                        size: size_of::<XusbSubmitReport>() as u32,
+                        serial_no: serial,
+                        report,
+                    };
+                    // SAFETY: `submit` stays alive until overlapped IOCTL returns.
+                    unsafe {
+                        ioctl_overlapped_cancellable(
+                            self.handle.0,
+                            ev,
+                            IOCTL_XUSB_SUBMIT_REPORT,
+                            &submit as *const _ as *const c_void,
+                            size_of::<XusbSubmitReport>() as u32,
+                            None,
+                            0,
+                            None,
+                            1000,
+                        )
+                    }
+                    .map(|_| ())
+                }
+                VirtualControllerKind::DualShock4 => {
+                    let submit = Ds4SubmitReport {
+                        size: size_of::<Ds4SubmitReport>() as u32,
+                        serial_no: serial,
+                        report: gamepad_report_to_ds4(report),
+                    };
+                    // SAFETY: `submit` stays alive until overlapped IOCTL returns.
+                    unsafe {
+                        ioctl_overlapped_cancellable(
+                            self.handle.0,
+                            ev,
+                            IOCTL_DS4_SUBMIT_REPORT,
+                            &submit as *const _ as *const c_void,
+                            size_of::<Ds4SubmitReport>() as u32,
+                            None,
+                            0,
+                            None,
+                            1000,
+                        )
+                    }
+                    .map(|_| ())
+                }
+            }
+        }
+
+        fn query_xinput_user_index(
+            &self,
+            slot: usize,
+            ev: &mut Self::Ctx,
+            kind: VirtualControllerKind,
+        ) -> Option<u32> {
+            if kind != VirtualControllerKind::Xbox360 {
+                return None;
+            }
+            let serial = (slot + 1) as u32;
+            let mut req = XusbGetUserIndex {
+                size: size_of::<XusbGetUserIndex>() as u32,
                 serial_no: serial,
-                report,
+                user_index: 0,
             };
-            // SAFETY: `submit` stays alive until overlapped IOCTL returns.
-            unsafe {
+            // SAFETY: `req` stays alive until overlapped IOCTL completes.
+            let res = unsafe {
                 ioctl_overlapped_cancellable(
                     self.handle.0,
                     ev,
-                    IOCTL_XUSB_SUBMIT_REPORT,
-                    &submit as *const _ as *const c_void,
-                    size_of::<XusbSubmitReport>() as u32,
-                    None,
-                    0,
+                    IOCTL_XUSB_GET_USER_INDEX,
+                    &req as *const _ as *const c_void,
+                    size_of::<XusbGetUserIndex>() as u32,
+                    Some(&mut req as *mut _ as *mut c_void),
+                    size_of::<XusbGetUserIndex>() as u32,
                     None,
                     1000,
                 )
+            };
+            match res {
+                Ok(Some(_)) if req.user_index < 4 => Some(req.user_index),
+                _ => None,
             }
-            .map(|_| ())
         }
     }
 
     pub struct WinVigemManager {
         inner: QueuedVigemManager<WinVigemBackend>,
         handle: Arc<SendHandle>,
-        stop_rumble: [Arc<AtomicBool>; 2],
-        rumble_joins: [Mutex<Option<JoinHandle<()>>>; 2],
+        stop_rumble: [Arc<AtomicBool>; MAX_PLAYERS],
+        rumble_joins: [Mutex<Option<JoinHandle<()>>>; MAX_PLAYERS],
         shutdown_done: AtomicBool,
     }
 
@@ -1455,7 +2035,10 @@ mod win_vigem {
                 let rumble_handle = handle.clone();
                 let rumble_plugged = inner
                     .plugged_atomic(slot_idx)
-                    .expect("valid slot index 0..2");
+                    .expect("valid slot index 0..MAX_PLAYERS");
+                let rumble_kind = inner
+                    .kind_arc(slot_idx)
+                    .expect("valid slot index 0..MAX_PLAYERS");
                 let rumble_stop = stop_rumble.clone();
                 let rcb_clone = rcb_arc.clone();
 
@@ -1471,38 +2054,115 @@ mod win_vigem {
                                 std::thread::sleep(std::time::Duration::from_millis(80));
                                 continue;
                             }
-                            let mut notif = XusbRequestNotification {
-                                size: size_of::<XusbRequestNotification>() as u32,
-                                serial_no: serial,
-                                large_motor: 0,
-                                small_motor: 0,
-                                led_number: 0,
-                            };
-                            // SAFETY: `notif` lives on this stack frame until the IOCTL completes or is canceled.
-                            let res = unsafe {
-                                ioctl_overlapped_cancellable(
-                                    rumble_handle.0,
-                                    &ev,
-                                    IOCTL_XUSB_REQUEST_NOTIFICATION,
-                                    &notif as *const _ as *const c_void,
-                                    size_of::<XusbRequestNotification>() as u32,
-                                    Some(&mut notif as *mut _ as *mut c_void),
-                                    size_of::<XusbRequestNotification>() as u32,
-                                    Some(&rumble_stop),
-                                    0,
-                                )
-                            };
-                            match res {
-                                Ok(Some(_)) => {
-                                    if rumble_plugged.load(Ordering::Acquire) {
-                                        if let Some(cb) = rcb_clone.lock().unwrap().clone() {
-                                            cb(slot_idx, notif.large_motor, notif.small_motor);
+                            let cur_kind = *rumble_kind.lock().unwrap();
+                            match cur_kind {
+                                Some(VirtualControllerKind::Xbox360) => {
+                                    let mut notif = XusbRequestNotification {
+                                        size: size_of::<XusbRequestNotification>() as u32,
+                                        serial_no: serial,
+                                        large_motor: 0,
+                                        small_motor: 0,
+                                        led_number: 0,
+                                    };
+                                    // SAFETY: `notif` lives until overlapped IOCTL completes or cancels.
+                                    let res = unsafe {
+                                        ioctl_overlapped_cancellable(
+                                            rumble_handle.0,
+                                            &ev,
+                                            IOCTL_XUSB_REQUEST_NOTIFICATION,
+                                            &notif as *const _ as *const c_void,
+                                            size_of::<XusbRequestNotification>() as u32,
+                                            Some(&mut notif as *mut _ as *mut c_void),
+                                            size_of::<XusbRequestNotification>() as u32,
+                                            Some(&rumble_stop),
+                                            0,
+                                        )
+                                    };
+                                    match res {
+                                        Ok(Some(_)) => {
+                                            if rumble_plugged.load(Ordering::Acquire) {
+                                                if let Some(cb) = rcb_clone.lock().unwrap().clone()
+                                                {
+                                                    cb(
+                                                        slot_idx,
+                                                        notif.large_motor,
+                                                        notif.small_motor,
+                                                    );
+                                                }
+                                            }
+                                        }
+                                        Ok(None) => {
+                                            if rumble_stop.load(Ordering::Acquire) {
+                                                break;
+                                            }
+                                            std::thread::sleep(std::time::Duration::from_millis(
+                                                80,
+                                            ));
+                                        }
+                                        Err(_) => {
+                                            std::thread::sleep(std::time::Duration::from_millis(
+                                                150,
+                                            ));
                                         }
                                     }
                                 }
-                                Ok(None) => break,
-                                Err(_) => {
-                                    std::thread::sleep(std::time::Duration::from_millis(150));
+                                Some(VirtualControllerKind::DualShock4) => {
+                                    let mut notif = Ds4RequestNotification {
+                                        size: size_of::<Ds4RequestNotification>() as u32,
+                                        serial_no: serial,
+                                        report: Ds4OutputReport {
+                                            small_motor: 0,
+                                            large_motor: 0,
+                                            red: 0,
+                                            green: 0,
+                                            blue: 0,
+                                        },
+                                    };
+                                    // SAFETY: `notif` lives until overlapped IOCTL completes or cancels.
+                                    // Note: DS4_OUTPUT_REPORT orders small_motor BEFORE large_motor.
+                                    let res = unsafe {
+                                        ioctl_overlapped_cancellable(
+                                            rumble_handle.0,
+                                            &ev,
+                                            IOCTL_DS4_REQUEST_NOTIFICATION,
+                                            &notif as *const _ as *const c_void,
+                                            size_of::<Ds4RequestNotification>() as u32,
+                                            Some(&mut notif as *mut _ as *mut c_void),
+                                            size_of::<Ds4RequestNotification>() as u32,
+                                            Some(&rumble_stop),
+                                            0,
+                                        )
+                                    };
+                                    match res {
+                                        Ok(Some(_)) => {
+                                            if rumble_plugged.load(Ordering::Acquire) {
+                                                if let Some(cb) = rcb_clone.lock().unwrap().clone()
+                                                {
+                                                    cb(
+                                                        slot_idx,
+                                                        notif.report.large_motor,
+                                                        notif.report.small_motor,
+                                                    );
+                                                }
+                                            }
+                                        }
+                                        Ok(None) => {
+                                            if rumble_stop.load(Ordering::Acquire) {
+                                                break;
+                                            }
+                                            std::thread::sleep(std::time::Duration::from_millis(
+                                                80,
+                                            ));
+                                        }
+                                        Err(_) => {
+                                            std::thread::sleep(std::time::Duration::from_millis(
+                                                150,
+                                            ));
+                                        }
+                                    }
+                                }
+                                None => {
+                                    std::thread::sleep(std::time::Duration::from_millis(80));
                                 }
                             }
                         }
@@ -1511,13 +2171,19 @@ mod win_vigem {
                 (stop_rumble, Mutex::new(join))
             };
 
-            let (sr0, rj0) = spawn_rumble(0);
-            let (sr1, rj1) = spawn_rumble(1);
+            type RumbleWorkerSlot = (Arc<AtomicBool>, Mutex<Option<JoinHandle<()>>>);
+            let pairs: [RumbleWorkerSlot; MAX_PLAYERS] = std::array::from_fn(spawn_rumble);
+            let mut stop_vec = Vec::with_capacity(MAX_PLAYERS);
+            let mut join_vec = Vec::with_capacity(MAX_PLAYERS);
+            for (s, j) in pairs {
+                stop_vec.push(s);
+                join_vec.push(j);
+            }
             Ok(Self {
                 inner,
                 handle,
-                stop_rumble: [sr0, sr1],
-                rumble_joins: [rj0, rj1],
+                stop_rumble: stop_vec.try_into().expect("MAX_PLAYERS"),
+                rumble_joins: join_vec.try_into().expect("MAX_PLAYERS"),
                 shutdown_done: AtomicBool::new(false),
             })
         }
@@ -1540,8 +2206,33 @@ mod win_vigem {
             self.inner.is_plugged(slot)
         }
 
+        fn slot_kind(&self, slot: usize) -> Option<VirtualControllerKind> {
+            self.inner.slot_kind(slot)
+        }
+
+        fn xinput_user_index(&self, slot: usize) -> Option<u32> {
+            self.inner.xinput_user_index(slot)
+        }
+
+        fn queue_overflow_drops(&self, slot: usize) -> u64 {
+            self.inner.queue_overflow_drops(slot)
+        }
+
         fn plug_in(&self, slot: usize) -> Result<(), String> {
             self.inner.plug_in(slot)
+        }
+
+        fn plug_in_kind(&self, slot: usize, kind: VirtualControllerKind) -> Result<(), String> {
+            self.inner.plug_in_kind(slot, kind)
+        }
+
+        fn replace_controller(
+            &self,
+            slot: usize,
+            generation: u64,
+            kind: VirtualControllerKind,
+        ) -> Result<(), String> {
+            self.inner.replace_controller(slot, generation, kind)
         }
 
         fn unplug(&self, slot: usize) -> Result<(), String> {
@@ -1628,11 +2319,13 @@ pub fn create_default_output() -> Arc<dyn GamepadOutput> {
 mod tests {
     use super::*;
 
+    type ReportLog = Arc<Mutex<[Vec<(VirtualControllerKind, GamepadReport)>; MAX_PLAYERS]>>;
+
     struct DelayedMockBackend {
         delay: Duration,
-        log: Arc<Mutex<[Vec<GamepadReport>; 2]>>,
-        plugs: Arc<Mutex<[u32; 2]>>,
-        unplugs: Arc<Mutex<[u32; 2]>>,
+        log: ReportLog,
+        plugs: Arc<Mutex<[Vec<VirtualControllerKind>; MAX_PLAYERS]>>,
+        unplugs: Arc<Mutex<[u32; MAX_PLAYERS]>>,
         gate: Option<Arc<(Mutex<bool>, Condvar)>>,
     }
 
@@ -1640,9 +2333,9 @@ mod tests {
         fn new(delay: Duration) -> Self {
             Self {
                 delay,
-                log: Arc::new(Mutex::new([Vec::new(), Vec::new()])),
-                plugs: Arc::new(Mutex::new([0, 0])),
-                unplugs: Arc::new(Mutex::new([0, 0])),
+                log: Arc::new(Mutex::new(std::array::from_fn(|_| Vec::new()))),
+                plugs: Arc::new(Mutex::new(std::array::from_fn(|_| Vec::new()))),
+                unplugs: Arc::new(Mutex::new([0; MAX_PLAYERS])),
                 gate: None,
             }
         }
@@ -1650,20 +2343,27 @@ mod tests {
         fn with_gate(delay: Duration, gate: Arc<(Mutex<bool>, Condvar)>) -> Self {
             Self {
                 delay,
-                log: Arc::new(Mutex::new([Vec::new(), Vec::new()])),
-                plugs: Arc::new(Mutex::new([0, 0])),
-                unplugs: Arc::new(Mutex::new([0, 0])),
+                log: Arc::new(Mutex::new(std::array::from_fn(|_| Vec::new()))),
+                plugs: Arc::new(Mutex::new(std::array::from_fn(|_| Vec::new()))),
+                unplugs: Arc::new(Mutex::new([0; MAX_PLAYERS])),
                 gate: Some(gate),
             }
         }
 
         fn reports(&self, slot: usize) -> Vec<GamepadReport> {
-            self.log.lock().unwrap()[slot].clone()
+            self.log.lock().unwrap()[slot]
+                .iter()
+                .map(|(_, r)| *r)
+                .collect()
+        }
+
+        fn kinds_plugged(&self, slot: usize) -> Vec<VirtualControllerKind> {
+            self.plugs.lock().unwrap()[slot].clone()
         }
 
         fn counts(&self, slot: usize) -> (u32, u32) {
             (
-                self.plugs.lock().unwrap()[slot],
+                self.plugs.lock().unwrap()[slot].len() as u32,
                 self.unplugs.lock().unwrap()[slot],
             )
         }
@@ -1676,11 +2376,16 @@ mod tests {
             Ok(())
         }
 
-        fn plug_in(&self, slot: usize, _ctx: &mut Self::Ctx) -> Result<(), String> {
+        fn plug_in(
+            &self,
+            slot: usize,
+            _ctx: &mut Self::Ctx,
+            kind: VirtualControllerKind,
+        ) -> Result<(), String> {
             if !self.delay.is_zero() {
                 std::thread::sleep(self.delay);
             }
-            self.plugs.lock().unwrap()[slot] += 1;
+            self.plugs.lock().unwrap()[slot].push(kind);
             Ok(())
         }
 
@@ -1693,6 +2398,7 @@ mod tests {
             &self,
             slot: usize,
             _ctx: &mut Self::Ctx,
+            kind: VirtualControllerKind,
             report: GamepadReport,
         ) -> Result<(), String> {
             if let Some(gate) = &self.gate {
@@ -1705,8 +2411,21 @@ mod tests {
             if !self.delay.is_zero() {
                 std::thread::sleep(self.delay);
             }
-            self.log.lock().unwrap()[slot].push(report);
+            self.log.lock().unwrap()[slot].push((kind, report));
             Ok(())
+        }
+
+        fn query_xinput_user_index(
+            &self,
+            slot: usize,
+            _ctx: &mut Self::Ctx,
+            kind: VirtualControllerKind,
+        ) -> Option<u32> {
+            if kind == VirtualControllerKind::Xbox360 {
+                Some(slot as u32)
+            } else {
+                None
+            }
         }
     }
 
@@ -1718,16 +2437,149 @@ mod tests {
     }
 
     #[test]
+    fn ds4_report_neutral_axis_extremes_and_all_eight_dpad_directions() {
+        let neutral = gamepad_report_to_ds4(GamepadReport::default());
+        assert_eq!(neutral, Ds4Report::default());
+        assert_eq!(neutral.thumb_lx, 0x80);
+        assert_eq!(neutral.thumb_ly, 0x80);
+        assert_eq!(neutral.buttons & 0x0F, DS4_DPAD_NONE);
+
+        // Axis extremes with Y inversion: -32768 -> 0xFF, -32767 -> 0xFF, 0 -> 0x80, 32767 -> 0x00
+        for (x, y, exp_x, exp_y) in [
+            (-32768i16, -32768i16, 0x00u8, 0xFFu8),
+            (-32767, -32767, 0x00, 0xFF),
+            (0, 0, 0x80, 0x80),
+            (32767, 32767, 0xFF, 0x00),
+        ] {
+            let d = gamepad_report_to_ds4(GamepadReport {
+                thumb_lx: x,
+                thumb_ly: y,
+                thumb_rx: x,
+                thumb_ry: y,
+                ..Default::default()
+            });
+            assert_eq!(
+                (d.thumb_lx, d.thumb_ly, d.thumb_rx, d.thumb_ry),
+                (exp_x, exp_y, exp_x, exp_y)
+            );
+        }
+
+        // All 8 D-pad HAT values + opposing direction cancel
+        for (mask, hat) in [
+            (0x0001u16, DS4_DPAD_NORTH),
+            (0x0001 | 0x0008, DS4_DPAD_NORTHEAST),
+            (0x0008, DS4_DPAD_EAST),
+            (0x0002 | 0x0008, DS4_DPAD_SOUTHEAST),
+            (0x0002, DS4_DPAD_SOUTH),
+            (0x0002 | 0x0004, DS4_DPAD_SOUTHWEST),
+            (0x0004, DS4_DPAD_WEST),
+            (0x0001 | 0x0004, DS4_DPAD_NORTHWEST),
+            (0x0001 | 0x0002, DS4_DPAD_NONE),
+            (0x0004 | 0x0008, DS4_DPAD_NONE),
+        ] {
+            assert_eq!(gamepad_report_to_ds4(btn(mask)).buttons & 0x0F, hat);
+        }
+
+        // Golden face, shoulder, trigger, stick click, share/options, and PS button mapping
+        let full = gamepad_report_to_ds4(GamepadReport {
+            buttons: 0x1000
+                | 0x2000
+                | 0x4000
+                | 0x8000
+                | 0x0100
+                | 0x0200
+                | 0x0010
+                | 0x0020
+                | 0x0040
+                | 0x0080
+                | 0x0400,
+            left_trigger: 120,
+            right_trigger: 255,
+            thumb_lx: 0,
+            thumb_ly: 0,
+            thumb_rx: 0,
+            thumb_ry: 0,
+        });
+        assert_eq!(
+            full.buttons,
+            DS4_DPAD_NONE
+                | DS4_BTN_CROSS
+                | DS4_BTN_CIRCLE
+                | DS4_BTN_SQUARE
+                | DS4_BTN_TRIANGLE
+                | DS4_BTN_L1
+                | DS4_BTN_R1
+                | DS4_BTN_L2_DIG
+                | DS4_BTN_R2_DIG
+                | DS4_BTN_SHARE
+                | DS4_BTN_OPTIONS
+                | DS4_BTN_L3
+                | DS4_BTN_R3
+        );
+        assert_eq!(full.special, DS4_SPECIAL_PS);
+        assert_eq!(full.trigger_l, 120);
+        assert_eq!(full.trigger_r, 255);
+    }
+
+    #[test]
+    fn four_independent_workers_and_live_xbox_ds4_replace() {
+        let backend = Arc::new(DelayedMockBackend::new(Duration::from_millis(2)));
+        let mgr = QueuedVigemManager::new(backend.clone());
+        for s in 0..MAX_PLAYERS {
+            let kind = if s % 2 == 0 {
+                VirtualControllerKind::Xbox360
+            } else {
+                VirtualControllerKind::DualShock4
+            };
+            mgr.begin_generation(s, 1).unwrap();
+            mgr.plug_in_kind(s, kind).unwrap();
+        }
+        for s in 0..MAX_PLAYERS {
+            assert!(mgr.wait_idle(s, Duration::from_secs(2)));
+            assert!(mgr.is_plugged(s));
+        }
+        assert_eq!(mgr.slot_kind(0), Some(VirtualControllerKind::Xbox360));
+        assert_eq!(mgr.xinput_user_index(0), Some(0));
+        assert_eq!(mgr.slot_kind(1), Some(VirtualControllerKind::DualShock4));
+        assert_eq!(mgr.xinput_user_index(1), None);
+        assert_eq!(mgr.slot_kind(2), Some(VirtualControllerKind::Xbox360));
+        assert_eq!(mgr.slot_kind(3), Some(VirtualControllerKind::DualShock4));
+
+        // Live replace P1 from Xbox360 -> DualShock4
+        mgr.replace_controller(0, 2, VirtualControllerKind::DualShock4)
+            .unwrap();
+        assert!(mgr.wait_idle(0, Duration::from_secs(2)));
+        assert_eq!(mgr.slot_kind(0), Some(VirtualControllerKind::DualShock4));
+        assert_eq!(
+            backend.kinds_plugged(0),
+            vec![
+                VirtualControllerKind::Xbox360,
+                VirtualControllerKind::DualShock4
+            ]
+        );
+        assert_eq!(backend.counts(0), (2, 1));
+        mgr.shutdown();
+    }
+
+    #[test]
     fn mock_vigem_tracks_lifecycle_and_errors() {
         let mock = MockVigemManager::new(true);
         assert!(mock.is_available());
         mock.plug_in(0).unwrap();
         assert!(mock.is_plugged(0));
         assert_eq!(mock.slot_state(0), ControllerReadyState::Ready);
+        assert_eq!(mock.xinput_user_index(0), Some(0));
 
+        mock.plug_in_kind(1, VirtualControllerKind::DualShock4)
+            .unwrap();
         let r = btn(0x1000);
         mock.submit_report(0, r).unwrap();
+        mock.submit_report(1, r).unwrap();
         assert_eq!(mock.last_report(0), Some(r));
+        assert_eq!(
+            mock.last_ds4_report(1).unwrap().buttons,
+            DS4_DPAD_NONE | DS4_BTN_CROSS
+        );
 
         mock.set_fail_report(Some("bus disconnected".into()));
         assert!(mock.submit_report(0, r).is_err());
@@ -1831,7 +2683,6 @@ mod tests {
         mgr.plug_in(0).unwrap();
         assert!(mgr.wait_idle(0, Duration::from_secs(2)));
 
-        // Flood analog updates while holding A, then release A, then flood analog updates again.
         mgr.submit_report_for_generation(0, 1, btn(0x1000)).unwrap();
         for x in 1..=25i16 {
             mgr.submit_report_for_generation(
@@ -1868,7 +2719,6 @@ mod tests {
             .unwrap();
         }
 
-        // Open gate and let worker drain.
         {
             let (lock, cvar) = &*gate;
             *lock.lock().unwrap() = true;
@@ -1877,7 +2727,6 @@ mod tests {
         assert!(mgr.wait_idle(0, Duration::from_secs(2)));
 
         let reps = backend.reports(0);
-        // Should deliver: A press, A release (with lx=26000), and final coalesced analog (lx=5000).
         assert_eq!(reps.len(), 3);
         assert_eq!(reps[0].buttons, 0x1000);
         assert_eq!(reps[1].buttons, 0);
@@ -1898,11 +2747,8 @@ mod tests {
 
         mgr.submit_report_for_generation(0, 1, btn(0x1000)).unwrap();
         mgr.submit_report_for_generation(0, 1, btn(0x2000)).unwrap();
-        // Swap advances generation to 2 and neutralizes.
         mgr.neutralize(0, 2).unwrap();
-        // Late packet tagged with old generation 1 must be ignored.
         mgr.submit_report_for_generation(0, 1, btn(0x4000)).unwrap();
-        // New owner input under generation 2 must succeed.
         mgr.submit_report_for_generation(0, 2, btn(0x8000)).unwrap();
 
         {
@@ -1913,7 +2759,6 @@ mod tests {
         assert!(mgr.wait_idle(0, Duration::from_secs(2)));
 
         let reps: Vec<u16> = backend.reports(0).into_iter().map(|r| r.buttons).collect();
-        // Only Neutralize + new gen 2 report should have been submitted (maybe first gen 1 if already popped).
         assert!(!reps.contains(&0x4000));
         assert_eq!(*reps.last().unwrap(), 0x8000);
         assert!(reps.contains(&0x0000));
@@ -1933,7 +2778,6 @@ mod tests {
             mgr.submit_report_for_generation(0, 1, btn(if i % 2 == 0 { 0x1000 } else { 0 }))
                 .unwrap();
         }
-        // Disconnect preempts pending queue with Unplug.
         mgr.unplug_generation(0, 2).unwrap();
 
         {
@@ -1992,7 +2836,6 @@ mod tests {
                 .unwrap();
         }
         let t0 = Instant::now();
-        // Open gate asynchronously right after starting shutdown so the single in-flight item returns.
         let gate_bg = gate.clone();
         let opener = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(25));
@@ -2005,7 +2848,6 @@ mod tests {
 
         assert!(t0.elapsed() < Duration::from_secs(1));
         assert!(!mgr.is_plugged(0));
-        // Only at most the single already-in-flight report + shutdown neutral ran.
         assert!(backend.reports(0).len() <= 2);
     }
 }

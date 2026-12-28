@@ -280,7 +280,7 @@ pub fn format_qr_uri(
         QR_URI_VERSION,
         invite_id,
         key_b64,
-        pref_slot.min(2)
+        pref_slot.min(crate::MAX_PLAYERS as u8)
     )
 }
 
@@ -317,7 +317,7 @@ pub fn parse_pair_req_unverified(buf: &[u8]) -> Result<PairReq, ProtocolError> {
         return Err(ProtocolError::InvalidField("pair_mode"));
     }
     let pref_slot = buf[5];
-    if pref_slot > 2 {
+    if pref_slot > crate::MAX_PLAYERS as u8 {
         return Err(ProtocolError::InvalidField("pref_slot"));
     }
     let initial_style = buf[6];
@@ -357,7 +357,7 @@ pub fn encode_pair_req(req: &PairReq, auth_key: &[u8; 32]) -> [u8; PAIR_REQ_LEN]
     buf[2] = PROTOCOL_VERSION;
     buf[3] = MSG_PAIR_REQ;
     buf[4] = req.pair_mode;
-    buf[5] = req.pref_slot.min(2);
+    buf[5] = req.pref_slot.min(crate::MAX_PLAYERS as u8);
     buf[6] = req.initial_style.min(1);
     buf[7] = req.flags;
     buf[8..16].copy_from_slice(&req.invite_id.to_le_bytes());
@@ -916,5 +916,63 @@ mod tests {
             Err(ProtocolError::BadMagic)
         );
         assert_eq!(parse_header(b"DP"), Err(ProtocolError::TooShort));
+    }
+
+    #[test]
+    fn supports_four_player_slots_and_rejects_fifth() {
+        let key = [0x5Au8; 32];
+        for slot in 0..=4u8 {
+            let uri = format_qr_uri("192.168.1.10", 3460, 123, &key, slot);
+            assert!(uri.ends_with(&format!("&slot={slot}")));
+            let req = PairReq {
+                pair_mode: PAIR_MODE_QR,
+                pref_slot: slot,
+                initial_style: STYLE_XBOX,
+                flags: 0,
+                invite_id: 123,
+                device_id: [slot; 16],
+                client_nonce: [0x11; 16],
+                device_name: format!("Phone{slot}"),
+            };
+            let enc = encode_pair_req(&req, &key);
+            let dec = parse_pair_req_unverified(&enc).unwrap();
+            assert_eq!(dec.pref_slot, slot);
+        }
+
+        let mut bad = encode_pair_req(
+            &PairReq {
+                pair_mode: PAIR_MODE_QR,
+                pref_slot: 4,
+                initial_style: STYLE_PS,
+                flags: 0,
+                invite_id: 1,
+                device_id: [1; 16],
+                client_nonce: [2; 16],
+                device_name: "P5".into(),
+            },
+            &key,
+        );
+        bad[5] = 5;
+        assert_eq!(
+            parse_pair_req_unverified(&bad),
+            Err(ProtocolError::InvalidField("pref_slot"))
+        );
+
+        for trig in [0u8, 64, 128, 192, 255] {
+            let r = InputReportPacket {
+                session_id: 99,
+                seq: 1 + trig as u32,
+                buttons: 0x0001 | 0x0008, // NE diagonal
+                left_trigger: trig,
+                right_trigger: 255 - trig,
+                thumb_lx: -32768,
+                thumb_ly: 32767,
+                thumb_rx: 0,
+                thumb_ry: -32767,
+                report_flags: 0,
+            };
+            let enc = encode_input_report(&r, &key);
+            assert_eq!(decode_input_report(&enc, &key).unwrap(), r);
+        }
     }
 }
