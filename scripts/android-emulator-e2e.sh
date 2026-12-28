@@ -114,14 +114,51 @@ sys.exit(1)
 PY
 }
 
+dismiss_immersive_cling() {
+  local xml="$1"
+  local coords
+  coords="$(python3 - "$xml" <<'PY'
+import re, sys, xml.etree.ElementTree as ET
+tree = ET.parse(sys.argv[1])
+has_cling = any(
+    n.attrib.get("resource-id") == "android:id/immersive_cling_title"
+    or n.attrib.get("text") == "Viewing full screen"
+    for n in tree.iter("node")
+)
+if not has_cling:
+    sys.exit(1)
+for n in tree.iter("node"):
+    if n.attrib.get("resource-id") == "android:id/ok" or n.attrib.get("text") == "GOT IT":
+        m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", n.attrib.get("bounds", ""))
+        if m:
+            x1, y1, x2, y2 = map(int, m.groups())
+            print(f"{(x1+x2)//2} {(y1+y2)//2}")
+            sys.exit(0)
+sys.exit(1)
+PY
+  )" || return 1
+  local cx cy
+  read -r cx cy <<<"$coords"
+  adb shell input tap "$cx" "$cy"
+  sleep 0.5
+  return 0
+}
+
 parse_canvas_map() {
   local name="$1"
-  dump_ui "$name"
-  CANVAS_DESC="$(get_canvas_desc "$LOG_DIR/${name}.xml")"
-  if [[ -z "$CANVAS_DESC" ]]; then
-    echo "ERROR: Missing dualpad_canvas accessibility layout summary in ${name}.xml" >&2
-    exit 1
-  fi
+  local attempt
+  for attempt in 1 2 3 4; do
+    dump_ui "$name"
+    if CANVAS_DESC="$(get_canvas_desc "$LOG_DIR/${name}.xml" 2>/dev/null)" && [[ -n "$CANVAS_DESC" ]]; then
+      return 0
+    fi
+    if dismiss_immersive_cling "$LOG_DIR/${name}.xml"; then
+      continue
+    fi
+    sleep 0.5
+  done
+  echo "ERROR: Missing dualpad_canvas accessibility layout summary in ${name}.xml" >&2
+  exit 1
 }
 
 canvas_val() {
@@ -177,6 +214,7 @@ adb wait-for-device
 adb shell settings put global window_animation_scale 0 || true
 adb shell settings put global transition_animation_scale 0 || true
 adb shell settings put global animator_duration_scale 0 || true
+adb shell settings put secure immersive_mode_confirmations confirmed || true
 adb logcat -c || true
 adb install -r "$APK_PATH"
 
@@ -538,6 +576,9 @@ for _ in $(seq 1 10); do
   if CANVAS_DESC="$(get_canvas_desc "$LOG_DIR/gamepad_after_relaunch.xml" 2>/dev/null)" && [[ -n "$CANVAS_DESC" ]]; then
     CANVAS_READY=1
     break
+  fi
+  if dismiss_immersive_cling "$LOG_DIR/gamepad_after_relaunch.xml"; then
+    continue
   fi
   sleep 0.5
 done
