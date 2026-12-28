@@ -175,7 +175,7 @@ adb shell input swipe 300 500 450 500 250 || true
 sleep 1.2
 INFO="$(curl -fsS http://127.0.0.1:3459/api/info)"
 echo "$INFO" >"$LOG_DIR/pc-info-connected.json"
-python3 -c 'import json,sys; p=json.load(sys.stdin)["players"][0]; assert p["connected"], "not connected"; assert p["packetsPerSec"] > 0, f"expected packetsPerSec > 0 got {p[\"packetsPerSec\"]}"' <<<"$INFO"
+python3 -c 'import json,sys; p=json.load(sys.stdin)["players"][0]; pps=p["packetsPerSec"]; assert p["connected"], "not connected"; assert pps > 0, f"expected packetsPerSec > 0 got {pps}"' <<<"$INFO"
 echo "Player 1 live! $(python3 -c 'import json,sys; p=json.load(sys.stdin)["players"][0]; print(p["deviceName"], p["packetsPerSec"], "Hz")' <<<"$INFO")"
 
 echo "[7/9] Testing lifecycle pause (HOME key)..."
