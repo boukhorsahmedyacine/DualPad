@@ -31,9 +31,9 @@ jobs:
           fi
       - name: Install Android dependencies
         run: sudo apt-get update && sudo apt-get install -y libzxing-core-java curl python3
-      - name: Build dualpad-pc debug binary
+      - name: Build dualpad-test-harness debug binary
         working-directory: pc
-        run: cargo build --locked
+        run: cargo build --locked --features test-harness --bin dualpad-test-harness
       - name: Install Android SDK 34, Build Tools 35.0.0, emulator & system image
         run: |
           (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
@@ -93,7 +93,7 @@ jobs:
           fi
           adb shell input keyevent 82 || true
           bash scripts/android-emulator-e2e.sh \
-            pc/target/debug/dualpad-pc \
+            pc/target/debug/dualpad-test-harness \
             dist/DualPad-v1.2.0-beta.1/android/DualPad.apk \
             emulator-e2e-logs
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

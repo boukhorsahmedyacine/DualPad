@@ -20,15 +20,21 @@ jobs:
       - name: Format check
         working-directory: pc
         run: cargo fmt --check
-      - name: Clippy
+      - name: Clippy (default & test-harness)
         working-directory: pc
-        run: cargo clippy --locked --all-targets -- -D warnings
-      - name: Unit, integration & stress/regression tests
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --features test-harness --all-targets -- -D warnings
+      - name: Unit, integration & stress/regression tests (default & test-harness)
         working-directory: pc
-        run: cargo test --locked --all-targets
-      - name: Build debug binary for dashboard & soak smoke tests
+        run: |
+          cargo test --locked --all-targets
+          cargo test --locked --features test-harness --all-targets
+      - name: Build production dualpad-pc and isolated dualpad-test-harness binaries
         working-directory: pc
-        run: cargo build --locked
+        run: |
+          cargo build --locked --bin dualpad-pc
+          cargo build --locked --features test-harness --bin dualpad-test-harness
       - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
         with:
           node-version: "22"
@@ -50,10 +56,11 @@ jobs:
           name: playwright-dashboard-screenshots
           path: playwright-screenshots/
           if-no-files-found: ignore
-      - name: 60-second four-player soak & resource smoke test
+      - name: 60-second mixed-output four-player soak & correctness smoke test
         run: |
           python3 scripts/soak_test.py \
-            --bin pc/target/debug/dualpad-pc \
+            --bin pc/target/debug/dualpad-test-harness \
+            --require-mixed-backend \
             --players 4 \
             --duration-secs 60 \
             --report soak-smoke-60s.json \
@@ -66,6 +73,23 @@ jobs:
             soak-smoke-60s.json
             soak-smoke-60s.md
           if-no-files-found: ignore
+      - name: Controlled performance benchmark (prod + mixed harness)
+        run: |
+          python3 scripts/benchmark_perf.py \
+            --bin pc/target/debug/dualpad-pc \
+            --harness-bin pc/target/debug/dualpad-test-harness \
+            --duration-per-case 5 \
+            --label ci-linux-debug \
+            --out perf-benchmark.json \
+            --markdown perf-benchmark.md
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: perf-benchmark-report
+          path: |
+            perf-benchmark.json
+            perf-benchmark.md
+          if-no-files-found: ignore
 
   rust-windows:
     runs-on: windows-2022
@@ -74,15 +98,19 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      - name: Clippy (Windows)
+      - name: Clippy (Windows, default & test-harness)
         working-directory: pc
-        run: cargo clippy --locked --all-targets -- -D warnings
-      - name: Tests (Windows, incl. Win32 keyboard scan-code & DS4 ABI tests)
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --features test-harness --all-targets -- -D warnings
+      - name: Tests (Windows, default & test-harness)
         working-directory: pc
-        run: cargo test --locked --all-targets
-      - name: Release build (Windows)
+        run: |
+          cargo test --locked --all-targets
+          cargo test --locked --features test-harness --all-targets
+      - name: Release build (Windows production binary WITHOUT test-harness)
         working-directory: pc
-        run: cargo build --release --locked
+        run: cargo build --release --locked --bin dualpad-pc
       - name: Stage flat Windows distribution & verify layout
         shell: pwsh
         run: |
@@ -150,6 +178,18 @@ jobs:
               if (Test-Path $stderrLog) { Write-Host "--- STDERR ---"; Get-Content $stderrLog }
               throw "start.bat did not serve http://127.0.0.1:13459/api/info with version 1.2.0-beta.1, maxPlayers=4 and apkAvailable=true"
             }
+            # Ensure production Windows executable NEVER exposes /api/test/telemetry
+            $testStatus = 0
+            try {
+              Invoke-WebRequest -Uri "http://127.0.0.1:13459/api/test/telemetry" -UseBasicParsing -TimeoutSec 2 | Out-Null
+              $testStatus = 200
+            } catch {
+              if ($_.Exception.Response) { $testStatus = [int]$_.Exception.Response.StatusCode }
+            }
+            if ($testStatus -ne 404) {
+              throw "Production dualpad-pc.exe must return 404 on /api/test/telemetry, got $testStatus"
+            }
+            Write-Host "Verified production binary returns 404 on /api/test/telemetry"
           } finally {
             $env:PATH = $origPath
             Get-CimInstance Win32_Process -Filter "Name='dualpad-pc.exe'" -ErrorAction SilentlyContinue |
@@ -228,9 +268,9 @@ jobs:
           java-version: "21"
       - name: Install JUnit 4
         run: sudo apt-get update && sudo apt-get install -y junit4
-      - name: Build dualpad-pc debug binary
+      - name: Build dualpad-test-harness debug binary
         working-directory: pc
-        run: cargo build --locked
+        run: cargo build --locked --features test-harness --bin dualpad-test-harness
       - name: Compile & run real 4-player Java-to-Rust Protocol v1.1 E2E tests
         run: |
           mkdir -p android/build/test
@@ -250,7 +290,7 @@ jobs:
             android/src/com/dualpad/controller/UdpGamepadClient.java \
             android/src/com/dualpad/controller/VolumeKeyLogic.java \
             android/test/com/dualpad/controller/JavaToRustE2ETest.java
-          DUALPAD_PC_BIN="$PWD/pc/target/debug/dualpad-pc" \
+          DUALPAD_PC_BIN="$PWD/pc/target/debug/dualpad-test-harness" \
             java -cp "android/build/test:/usr/share/java/junit4.jar:/usr/share/java/hamcrest-core.jar" \
             org.junit.runner.JUnitCore com.dualpad.controller.JavaToRustE2ETest
 
@@ -289,6 +329,10 @@ jobs:
         with:
           name: playwright-dashboard-screenshots
           path: staged-reports/playwright-screenshots
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: perf-benchmark-report
+          path: staged-reports/perf
       - name: Assert Windows artifact is flat (adjacent exe & launcher)
         run: |
           ls -la staged-win
