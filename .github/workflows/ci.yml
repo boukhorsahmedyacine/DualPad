@@ -56,6 +56,8 @@ jobs:
           name: playwright-dashboard-screenshots
           path: playwright-screenshots/
           if-no-files-found: ignore
+      - name: Continuous soak monitor regression tests
+        run: python3 -m unittest discover -s scripts -p "test_*.py" -v
       - name: 60-second mixed-output four-player soak & correctness smoke test
         run: |
           python3 scripts/soak_test.py \

@@ -626,46 +626,657 @@ def run_checkpoints(http_port: int, token: str, clients: list, assertions: list,
     check("p4_alternating_xbox_ds4", cp_p4_alternate)
 
 
+def expected_ds4_pid_for_slot(slot_1based: int) -> int:
+    """P1/P3 (0-based 0, 2) use DS4 Rev 1 (0x05C4); P2/P4 (0-based 1, 3) use DS4 Rev 2 (0x09CC)."""
+    return DS4_PID_REV1 if ((slot_1based - 1) % 2 == 0) else DS4_PID_REV2
+
+
+def backend_counter_for_mode(mode: str, player: dict) -> int:
+    out = player.get("output") or {}
+    if mode == "xbox":
+        return int(out.get("xboxReportsSubmitted", 0))
+    if mode == "ds4":
+        return int(out.get("ds4ReportsSubmitted", 0))
+    if mode == "keyboard":
+        return int(player.get("keyboardReportsApplied", 0))
+    return 0
+
+
+def is_neutral_report(rep: dict) -> bool:
+    if not rep:
+        return True
+    return (
+        int(rep.get("buttons", 0)) == 0
+        and int(rep.get("leftTrigger", 0)) == 0
+        and int(rep.get("rightTrigger", 0)) == 0
+        and int(rep.get("thumbLx", 0)) == 0
+        and int(rep.get("thumbLy", 0)) == 0
+        and int(rep.get("thumbRx", 0)) == 0
+        and int(rep.get("thumbRy", 0)) == 0
+    )
+
+
+def _norm_dev_id(did) -> str:
+    if not did:
+        return ""
+    return str(did).strip().lower()
+
+
+def _held_keys_signature(keys: list) -> tuple:
+    return tuple(
+        sorted(
+            (int(k.get("vk") or 0), bool(k.get("extended", False)), int(k.get("scanOverride") or 0))
+            for k in (keys or [])
+        )
+    )
+
+
+class ContinuousCorrectnessMonitor:
+    """Periodic runtime correctness monitor for 4-player mixed-output soak tests.
+
+    Tracks per-slot deltas from a fresh post-checkpoint baseline, supports bounded grace
+    windows for intentional swaps/mode transitions/disconnects/reconnects, handles legitimate
+    counter resets cleanly, and detects stalled input, stalled backend output, wrong mode or
+    DS4 PID, silent keyboard fallback, unexpected disconnection/failed reconnect, stale
+    controller generations, persistent queue growth, queue overflow, ghost virtual controllers,
+    and stuck buttons or keyboard keys.
+    """
+
+    def __init__(self, stall_threshold_secs: float = 9.5, persistent_queue_windows: int = 3,
+                 queue_depth_hard_limit: int = 16, stuck_kb_windows: int = 2):
+        self.stall_threshold_secs = float(stall_threshold_secs)
+        self.persistent_queue_windows = int(persistent_queue_windows)
+        self.queue_depth_hard_limit = int(queue_depth_hard_limit)
+        self.stuck_kb_windows = int(stuck_kb_windows)
+
+        self.slots = {}
+        self.last_t = 0.0
+        self.prev_kb = {"eventsSentTotal": 0, "keyDownCount": 0, "keyUpCount": 0}
+        self.prev_kb_held_sig = ()
+        self.kb_stuck_streak = 0
+
+        self.sampling_windows_total = 0
+        self.sampling_windows_passed = 0
+        self.sampling_windows_failed = 0
+        self.counter_resets_handled = 0
+        self.generation_replacements_observed = 0
+        self.max_queue_depth_observed = 0
+        self.total_queue_overflow_drops = 0
+        self.violations = []
+        self.window_history = []
+
+    def set_baseline(self, t: float, tel: dict, expected_modes: dict, expected_device_ids: dict):
+        self.last_t = float(t)
+        self.slots = {}
+        kb = tel.get("keyboard") or {}
+        self.prev_kb = {
+            "eventsSentTotal": int(kb.get("eventsSentTotal", 0)),
+            "keyDownCount": int(kb.get("keyDownCount", 0)),
+            "keyUpCount": int(kb.get("keyUpCount", 0)),
+        }
+        self.prev_kb_held_sig = _held_keys_signature(kb.get("osHeldKeys") or [])
+        self.kb_stuck_streak = 0
+
+        for p in tel.get("players", []):
+            slot = int(p["slot"])
+            out = p.get("output") or {}
+            mode = expected_modes.get(slot, p.get("settings", {}).get("outputMode", "xbox"))
+            self.slots[slot] = {
+                "expected_mode": mode,
+                "expected_device_id": _norm_dev_id(expected_device_ids.get(slot, p.get("deviceId"))),
+                "state": "connected" if p.get("connected", False) else "intentionally_disconnected",
+                "grace_until": 0.0,
+                "allow_reset_until": 0.0,
+                "prev_accepted": int(p.get("acceptedPackets", 0)),
+                "prev_received": int(p.get("receivedPackets", 0)),
+                "prev_xbox": int(out.get("xboxReportsSubmitted", 0)),
+                "prev_ds4": int(out.get("ds4ReportsSubmitted", 0)),
+                "prev_kb": int(p.get("keyboardReportsApplied", 0)),
+                "prev_output_total": int(out.get("reportsSubmittedTotal", 0)),
+                "prev_output_gen": int(p.get("outputGen", 0)),
+                "prev_active_gen": int(out.get("activeGeneration", 0)),
+                "prev_overflow": int(out.get("queueOverflowDrops", 0)),
+                "input_stall_secs": 0.0,
+                "output_stall_secs": 0.0,
+                "max_input_stall_secs": 0.0,
+                "max_output_stall_secs": 0.0,
+                "queue_nonzero_streak": 0,
+                "accepted_progress_total": 0,
+                "xbox_progress_total": 0,
+                "ds4_progress_total": 0,
+                "kb_progress_total": 0,
+                "target_output_progress_total": 0,
+            }
+
+    def begin_swap(self, slot_a: int, slot_b: int, t: float, grace_secs: float = 15.0):
+        sa, sb = self.slots[slot_a], self.slots[slot_b]
+        sa["expected_device_id"], sb["expected_device_id"] = sb["expected_device_id"], sa["expected_device_id"]
+        # Port output modes remain bound to ports; only device identity swaps.
+        sa["grace_until"] = max(sa["grace_until"], float(t) + grace_secs)
+        sb["grace_until"] = max(sb["grace_until"], float(t) + grace_secs)
+        sa["input_stall_secs"] = sa["output_stall_secs"] = 0.0
+        sb["input_stall_secs"] = sb["output_stall_secs"] = 0.0
+
+    def begin_mode_transition(self, slot: int, new_mode: str, t: float, grace_secs: float = 15.0):
+        st = self.slots[slot]
+        st["expected_mode"] = new_mode
+        st["grace_until"] = max(st["grace_until"], float(t) + grace_secs)
+        st["input_stall_secs"] = st["output_stall_secs"] = 0.0
+
+    def begin_intentional_disconnect(self, slot: int, t: float, grace_secs: float = 15.0):
+        st = self.slots[slot]
+        st["state"] = "intentionally_disconnected"
+        st["expected_device_id"] = ""
+        st["grace_until"] = max(st["grace_until"], float(t) + grace_secs)
+        st["input_stall_secs"] = st["output_stall_secs"] = 0.0
+
+    def begin_reconnect(self, slot: int, device_id: str, t: float, grace_secs: float = 15.0):
+        st = self.slots[slot]
+        st["state"] = "reconnecting"
+        st["expected_device_id"] = _norm_dev_id(device_id)
+        st["grace_until"] = max(st["grace_until"], float(t) + grace_secs)
+        st["allow_reset_until"] = max(st["allow_reset_until"], float(t) + grace_secs)
+        st["input_stall_secs"] = st["output_stall_secs"] = 0.0
+
+    def notify_counter_reset(self, slot=None, t: float = 0.0, grace_secs: float = 15.0):
+        targets = [slot] if slot is not None else list(self.slots.keys())
+        for s in targets:
+            if s in self.slots:
+                self.slots[s]["allow_reset_until"] = max(self.slots[s]["allow_reset_until"], float(t) + grace_secs)
+
+    def _delta_with_reset(self, slot: int, field: str, prev: int, cur: int,
+                          allow_reset: bool, win_violations: list) -> int:
+        if cur >= prev:
+            return cur - prev
+        if allow_reset or cur > 0:
+            self.counter_resets_handled += 1
+            return cur
+        # Unexplained drop to zero outside reset/grace window: treat as reset to 0 so
+        # subsequent stalled windows still catch a freeze, and record the anomaly if not allowed.
+        self.counter_resets_handled += 1
+        win_violations.append(f"P{slot}: unexpected {field} counter drop ({prev} -> {cur})")
+        return 0
+
+    def sample_window(self, t: float, tel: dict, sent_deltas=None, changing_input=True) -> list:
+        t = float(t)
+        dt = max(0.0, t - self.last_t)
+        self.last_t = t
+        self.sampling_windows_total += 1
+        win_violations = []
+        players_by_slot = {int(p["slot"]): p for p in tel.get("players", [])}
+
+        any_kb_connected_non_grace = False
+        kb_any_expected = False
+        kb_any_connected = False
+
+        for slot, st in sorted(self.slots.items()):
+            p = players_by_slot.get(slot)
+            if p is None:
+                win_violations.append(f"P{slot}: missing from telemetry snapshot")
+                continue
+            out = p.get("output") or {}
+            in_grace = t < st["grace_until"]
+            connected = bool(p.get("connected", False))
+            actual_mode = p.get("settings", {}).get("outputMode", "")
+            expected_mode = st["expected_mode"]
+            active_plugged = bool(out.get("activePlugged", False))
+            active_kind = out.get("activeKind")
+            ds4_pid = out.get("ds4ProductId")
+            output_gen = int(p.get("outputGen", 0))
+            active_gen = int(out.get("activeGeneration", 0))
+            q_depth = int(out.get("queueDepth", 0))
+            cur_overflow = int(out.get("queueOverflowDrops", 0))
+
+            if q_depth > self.max_queue_depth_observed:
+                self.max_queue_depth_observed = q_depth
+
+            cur_accepted = int(p.get("acceptedPackets", 0))
+            cur_received = int(p.get("receivedPackets", 0))
+            cur_xbox = int(out.get("xboxReportsSubmitted", 0))
+            cur_ds4 = int(out.get("ds4ReportsSubmitted", 0))
+            cur_kb = int(p.get("keyboardReportsApplied", 0))
+            cur_total = int(out.get("reportsSubmittedTotal", 0))
+
+            gen_replaced = output_gen > st["prev_output_gen"]
+            if gen_replaced:
+                self.generation_replacements_observed += 1
+            allow_reset = in_grace or (t < st["allow_reset_until"]) or gen_replaced
+
+            d_accepted = self._delta_with_reset(slot, "acceptedPackets", st["prev_accepted"], cur_accepted, allow_reset, win_violations)
+            self._delta_with_reset(slot, "receivedPackets", st["prev_received"], cur_received, allow_reset, win_violations)
+            d_xbox = self._delta_with_reset(slot, "xboxReportsSubmitted", st["prev_xbox"], cur_xbox, allow_reset, win_violations)
+            d_ds4 = self._delta_with_reset(slot, "ds4ReportsSubmitted", st["prev_ds4"], cur_ds4, allow_reset, win_violations)
+            d_kb = self._delta_with_reset(slot, "keyboardReportsApplied", st["prev_kb"], cur_kb, allow_reset, win_violations)
+            self._delta_with_reset(slot, "reportsSubmittedTotal", st["prev_output_total"], cur_total, allow_reset, win_violations)
+            d_overflow = max(0, cur_overflow - st["prev_overflow"])
+
+            if output_gen < st["prev_output_gen"] and not allow_reset:
+                win_violations.append(f"P{slot}: outputGen regressed ({st['prev_output_gen']} -> {output_gen})")
+
+            st["prev_accepted"] = cur_accepted
+            st["prev_received"] = cur_received
+            st["prev_xbox"] = cur_xbox
+            st["prev_ds4"] = cur_ds4
+            st["prev_kb"] = cur_kb
+            st["prev_output_total"] = cur_total
+            st["prev_output_gen"] = output_gen
+            st["prev_active_gen"] = active_gen
+            st["prev_overflow"] = cur_overflow
+
+            st["accepted_progress_total"] += d_accepted
+            st["xbox_progress_total"] += d_xbox
+            st["ds4_progress_total"] += d_ds4
+            st["kb_progress_total"] += d_kb
+
+            if expected_mode == "xbox":
+                d_target = d_xbox
+            elif expected_mode == "ds4":
+                d_target = d_ds4
+            elif expected_mode == "keyboard":
+                d_target = d_kb
+                kb_any_expected = True
+                if connected:
+                    kb_any_connected = True
+                    if not in_grace:
+                        any_kb_connected_non_grace = True
+            else:
+                d_target = 0
+            st["target_output_progress_total"] += d_target
+
+            if d_overflow > 0:
+                self.total_queue_overflow_drops += d_overflow
+                win_violations.append(f"P{slot}: queueOverflowDrops increased by {d_overflow} (total={cur_overflow})")
+
+            # Persistent queue growth
+            if q_depth > 0:
+                st["queue_nonzero_streak"] += 1
+            else:
+                st["queue_nonzero_streak"] = 0
+            if q_depth >= self.queue_depth_hard_limit:
+                win_violations.append(f"P{slot}: queueDepth={q_depth} >= hard limit {self.queue_depth_hard_limit}")
+            elif st["queue_nonzero_streak"] >= self.persistent_queue_windows and not in_grace:
+                win_violations.append(f"P{slot}: persistent queue growth (queueDepth={q_depth} for {st['queue_nonzero_streak']} consecutive windows)")
+
+            # Connection / reconnect lifecycle
+            if st["state"] == "reconnecting":
+                if connected:
+                    st["state"] = "connected"
+                elif not in_grace:
+                    win_violations.append(f"P{slot}: failed reconnect (still disconnected past grace deadline)")
+            elif st["state"] == "intentionally_disconnected":
+                if not in_grace and active_plugged:
+                    win_violations.append(f"P{slot}: ghost virtual controller plugged while intentionally disconnected")
+                if not in_grace and not is_neutral_report(p.get("report")):
+                    win_violations.append(f"P{slot}: stuck non-neutral report while intentionally disconnected")
+                continue
+            elif st["state"] == "connected":
+                if not connected and not in_grace:
+                    win_violations.append(f"P{slot}: unexpected disconnection (connectionState={p.get('connectionState')})")
+                    if active_plugged:
+                        win_violations.append(f"P{slot}: ghost virtual controller plugged while disconnected")
+                    if not is_neutral_report(p.get("report")):
+                        win_violations.append(f"P{slot}: stuck non-neutral report while disconnected")
+                    continue
+
+            if not connected or in_grace:
+                continue
+
+            # Identity check outside grace
+            actual_dev = _norm_dev_id(p.get("deviceId"))
+            if st["expected_device_id"] and actual_dev and actual_dev != st["expected_device_id"]:
+                win_violations.append(f"P{slot}: device identity mismatch (expected {st['expected_device_id']}, got {actual_dev})")
+
+            # Unexpected keyboard fallback & mode/backend validation
+            if expected_mode in ("xbox", "ds4"):
+                if actual_mode == "keyboard":
+                    win_violations.append(f"P{slot}: unexpected keyboard fallback (expected {expected_mode}, settings.outputMode=keyboard)")
+                elif actual_mode != expected_mode:
+                    win_violations.append(f"P{slot}: incorrect configured outputMode (expected {expected_mode}, got {actual_mode})")
+                if d_kb > 0:
+                    win_violations.append(f"P{slot}: unexpected keyboard fallback output ({d_kb} keyboard reports applied while expected {expected_mode})")
+
+                if expected_mode == "xbox":
+                    if not active_plugged or active_kind != "xbox":
+                        win_violations.append(f"P{slot}: incorrect active backend (expected plugged xbox, got plugged={active_plugged} kind={active_kind})")
+                    if d_ds4 > 0:
+                        win_violations.append(f"P{slot}: unexpected DS4 reports ({d_ds4}) submitted on Xbox port")
+                else:
+                    want_pid = expected_ds4_pid_for_slot(slot)
+                    if not active_plugged or active_kind != "ds4":
+                        win_violations.append(f"P{slot}: incorrect active backend (expected plugged ds4, got plugged={active_plugged} kind={active_kind})")
+                    elif ds4_pid != want_pid:
+                        win_violations.append(f"P{slot}: wrong DS4 PID (expected 0x{want_pid:04X}, got {ds4_pid})")
+                    if d_xbox > 0:
+                        win_violations.append(f"P{slot}: unexpected Xbox reports ({d_xbox}) submitted on DS4 port")
+
+                if active_gen < output_gen:
+                    win_violations.append(f"P{slot}: stale controller generation (activeGeneration={active_gen} < outputGen={output_gen})")
+
+            elif expected_mode == "keyboard":
+                if actual_mode != "keyboard":
+                    win_violations.append(f"P{slot}: incorrect configured outputMode (expected keyboard, got {actual_mode})")
+                if active_plugged or active_kind is not None:
+                    win_violations.append(f"P{slot}: ghost virtual controller active on keyboard port (plugged={active_plugged} kind={active_kind})")
+
+            elif expected_mode == "disabled":
+                if active_plugged or active_kind is not None:
+                    win_violations.append(f"P{slot}: ghost virtual controller active on disabled port (plugged={active_plugged} kind={active_kind})")
+                continue
+
+            # Progress checks (avoid false positives when no reports sent or input is unchanged/neutral)
+            if isinstance(sent_deltas, dict):
+                expect_in = sent_deltas.get(slot, 0) > 0
+            elif sent_deltas is None:
+                expect_in = True
+            else:
+                expect_in = bool(sent_deltas)
+
+            if isinstance(changing_input, dict):
+                slot_changing = bool(changing_input.get(slot, True))
+            else:
+                slot_changing = bool(changing_input)
+
+            if expect_in:
+                if d_accepted == 0:
+                    st["input_stall_secs"] += dt
+                    st["max_input_stall_secs"] = max(st["max_input_stall_secs"], st["input_stall_secs"])
+                    if st["input_stall_secs"] >= self.stall_threshold_secs:
+                        win_violations.append(f"P{slot}: accepted input stalled for {st['input_stall_secs']:.1f}s (accepted={cur_accepted})")
+                else:
+                    st["input_stall_secs"] = 0.0
+
+                if d_accepted > 0 and slot_changing:
+                    if d_target == 0:
+                        st["output_stall_secs"] += dt
+                        st["max_output_stall_secs"] = max(st["max_output_stall_secs"], st["output_stall_secs"])
+                        if st["output_stall_secs"] >= self.stall_threshold_secs:
+                            win_violations.append(
+                                f"P{slot}: {expected_mode} backend output stalled for {st['output_stall_secs']:.1f}s "
+                                f"despite +{d_accepted} accepted reports"
+                            )
+                    else:
+                        st["output_stall_secs"] = 0.0
+                else:
+                    st["output_stall_secs"] = 0.0
+            else:
+                st["input_stall_secs"] = 0.0
+                st["output_stall_secs"] = 0.0
+
+        # Keyboard-level stuck-key detection
+        kb = tel.get("keyboard") or {}
+        held = kb.get("osHeldKeys") or []
+        refheld = kb.get("refcountHeld") or []
+        held_sig = _held_keys_signature(held)
+        cur_kb_up = int(kb.get("keyUpCount", 0))
+        d_kb_up = cur_kb_up - self.prev_kb["keyUpCount"] if cur_kb_up >= self.prev_kb["keyUpCount"] else cur_kb_up
+        self.prev_kb = {
+            "eventsSentTotal": int(kb.get("eventsSentTotal", 0)),
+            "keyDownCount": int(kb.get("keyDownCount", 0)),
+            "keyUpCount": cur_kb_up,
+        }
+
+        if kb_any_expected and not kb_any_connected:
+            # All keyboard-mode slots disconnected: verify no stuck keys after grace
+            kb_in_grace = any(t < st["grace_until"] for st in self.slots.values() if st["expected_mode"] == "keyboard")
+            if not kb_in_grace and (held or refheld):
+                win_violations.append(f"Keyboard keys stuck while all keyboard ports disconnected: osHeld={len(held)} refcount={len(refheld)}")
+        elif any_kb_connected_non_grace:
+            kb_changing = any(
+                (changing_input.get(s, True) if isinstance(changing_input, dict) else bool(changing_input))
+                for s, st in self.slots.items()
+                if st["expected_mode"] == "keyboard" and st["state"] == "connected"
+            )
+            if kb_changing and held_sig and held_sig == self.prev_kb_held_sig and d_kb_up == 0:
+                self.kb_stuck_streak += 1
+                if self.kb_stuck_streak >= self.stuck_kb_windows:
+                    win_violations.append(
+                        f"Keyboard keys stuck unchanged across {self.kb_stuck_streak} windows with 0 key-up events"
+                    )
+            else:
+                self.kb_stuck_streak = 0
+        self.prev_kb_held_sig = held_sig
+
+        if win_violations:
+            self.sampling_windows_failed += 1
+            for v in win_violations:
+                self.violations.append({"t_sec": round(t, 2), "window": self.sampling_windows_total, "detail": v})
+        else:
+            self.sampling_windows_passed += 1
+
+        self.window_history.append({
+            "window": self.sampling_windows_total,
+            "t_sec": round(t, 2),
+            "passed": len(win_violations) == 0,
+            "violations": len(win_violations),
+        })
+        return win_violations
+
+    def summary(self) -> dict:
+        longest_in = max((st["max_input_stall_secs"] for st in self.slots.values()), default=0.0)
+        longest_out = max((st["max_output_stall_secs"] for st in self.slots.values()), default=0.0)
+        return {
+            "sampling_windows_total": self.sampling_windows_total,
+            "sampling_windows_passed": self.sampling_windows_passed,
+            "sampling_windows_failed": self.sampling_windows_failed,
+            "longest_unexpected_input_stall_secs": round(longest_in, 2),
+            "longest_unexpected_output_stall_secs": round(longest_out, 2),
+            "counter_resets_handled": self.counter_resets_handled,
+            "generation_replacements_observed": self.generation_replacements_observed,
+            "max_queue_depth_observed": self.max_queue_depth_observed,
+            "total_queue_overflow_drops": self.total_queue_overflow_drops,
+            "per_slot_progress": {
+                str(slot): {
+                    "final_expected_mode": st["expected_mode"],
+                    "accepted_delta": st["accepted_progress_total"],
+                    "xbox_delta": st["xbox_progress_total"],
+                    "ds4_delta": st["ds4_progress_total"],
+                    "keyboard_delta": st["kb_progress_total"],
+                    "target_output_delta": st["target_output_progress_total"],
+                    "max_input_stall_secs": round(st["max_input_stall_secs"], 2),
+                    "max_output_stall_secs": round(st["max_output_stall_secs"], 2),
+                }
+                for slot, st in sorted(self.slots.items())
+            },
+            "violations": self.violations,
+        }
+
+
+def tick_active_clients(clients: list, frame_ref: list, rng: random.Random,
+                        exclude_slots=(), drop_prob: float = 0.01):
+    frame_ref[0] += 1
+    frame = frame_ref[0]
+    for idx, cli in enumerate(clients):
+        if cli.slot in exclude_slots:
+            continue
+        dpad = DPAD_CYCLE[(frame // 8 + idx) % len(DPAD_CYCLE)]
+        turbo_bit = 0x1000 if ((frame // (4 + idx)) % 2 == 0) else 0
+        lt = (frame * (3 + idx)) % 256
+        rt = (255 - frame * (2 + idx)) % 256
+        lx = ((frame * (719 + idx * 113)) % 60000) - 30000
+        ly = ((frame * (521 + idx * 97)) % 60000) - 30000
+        rx = ((frame * (389 + idx * 61)) % 60000) - 30000
+        ry = ((frame * (277 + idx * 43)) % 60000) - 30000
+        drop_sim = drop_prob > 0.0 and (rng.random() < drop_prob)
+        cli.send_report(dpad | turbo_bit, lt, rt, lx, ly, rx, ry, drop_sim=drop_sim)
+        cli.poll_rx()
+
+
+def run_final_correctness_checks(http_port: int, token: str, clients: list,
+                                 expected_modes: dict, assertions: list, failures: list):
+    def check(name: str, fn):
+        try:
+            detail = fn()
+            assertions.append({"name": name, "passed": True, "detail": str(detail or "ok")})
+        except Exception as e:
+            msg = str(e)
+            assertions.append({"name": name, "passed": False, "detail": msg})
+            failures.append(f"final_check:{name}: {msg}")
+
+    def tel():
+        return http_json(http_port, "GET", "/api/test/telemetry")
+
+    def neutralize_all():
+        for c in clients:
+            c.send_report(0, 0, 0, 0, 0, 0, 0)
+        time.sleep(0.15)
+        for c in clients:
+            c.poll_rx()
+
+    def fc_ports_and_isolation():
+        neutralize_all()
+        before = tel()
+        p4_mode = expected_modes.get(4, "xbox")
+        assert before["players"][0]["output"]["activeKind"] == "xbox"
+        assert before["players"][1]["output"]["activeKind"] == "ds4"
+        assert before["players"][1]["output"]["ds4ProductId"] == DS4_PID_REV2
+        assert before["players"][2]["settings"]["outputMode"] == "keyboard"
+        assert not before["players"][2]["output"]["activePlugged"]
+        assert before["players"][3]["output"]["activeKind"] == p4_mode
+
+        b_kb = int(before["players"][2]["keyboardReportsApplied"])
+        b_p4 = backend_counter_for_mode(p4_mode, before["players"][3])
+        find_client_by_slot(clients, 1).send_report(0x1000, 100, 0, 16000, 0, 0, 0)
+        ok1 = wait_until(lambda: (t := tel()) and t["players"][0]["output"]["lastReport"]["buttons"] == 0x1000 and t)
+        assert ok1, "P1 final delivery failed"
+        assert ok1["players"][1]["output"]["lastReport"]["buttons"] == 0
+        assert ok1["players"][2]["report"]["buttons"] == 0
+        assert ok1["players"][3]["output"]["lastReport"]["buttons"] == 0
+        neutralize_all()
+
+        find_client_by_slot(clients, 3).send_report(0x1000, 0, 0, 0, 0, 0, 0)
+        find_client_by_slot(clients, 4).send_report(0x2000, 0, 0, 0, 0, 0, 0)
+        ok2 = wait_until(lambda: (t := tel())
+                         and int(t["players"][2]["keyboardReportsApplied"]) > b_kb
+                         and backend_counter_for_mode(p4_mode, t["players"][3]) > b_p4 and t)
+        assert ok2, "P3 keyboard or P4 backend stopped progressing at end of soak"
+        neutralize_all()
+        return f"P1=xbox P2=ds4(0x09CC) P3=keyboard P4={p4_mode} isolated & progressing"
+
+    def fc_mapping_and_ds4_conv():
+        c1 = find_client_by_slot(clients, 1)
+        c2 = find_client_by_slot(clients, 2)
+        mask = 0x1000 | 0x2000 | 0x4000 | 0x8000 | 0x0100 | 0x0200
+        c1.send_report(mask, 128, 255, 0, 0, 0, 0)
+        c2.send_report(0x0001 | 0x0008, 255, 128, 0, 32767, 0, -32767)
+        ok = wait_until(lambda: (t := tel())
+                        and t["players"][0]["output"]["lastReport"]["buttons"] == mask
+                        and t["players"][0]["output"]["lastReport"]["leftTrigger"] == 128
+                        and t["players"][0]["output"]["lastReport"]["rightTrigger"] == 255
+                        and (t["players"][1]["output"]["lastDs4Report"]["buttons"] & 0x0F) == 1
+                        and t["players"][1]["output"]["lastDs4Report"]["thumbLy"] == 0
+                        and t["players"][1]["output"]["lastDs4Report"]["thumbRy"] >= 254
+                        and t["players"][1]["output"]["lastDs4Report"]["triggerL"] == 255
+                        and t["players"][1]["output"]["lastDs4Report"]["triggerR"] == 128 and t)
+        assert ok, "Post-soak Xbox/DS4 mapping or trigger conversion failed"
+        neutralize_all()
+        return "Xbox mask+triggers & DS4 NE hat+invY+triggers verified post-soak"
+
+    def fc_neutral_no_stuck():
+        neutralize_all()
+        t = wait_until(lambda: (snap := tel())
+                       and all(is_neutral_report(p.get("report")) for p in snap["players"])
+                       and (snap["players"][1]["output"]["lastDs4Report"]["buttons"] & 0x0F) == 8
+                       and not snap["keyboard"]["osHeldKeys"]
+                       and not snap["keyboard"]["refcountHeld"] and snap)
+        assert t, "Non-neutral state or stuck keyboard keys remained after neutralize"
+        return "All 4 ports neutral, DS4 hat=8, 0 stuck keys"
+
+    def fc_rumble_routing():
+        c1, c2 = find_client_by_slot(clients, 1), find_client_by_slot(clients, 2)
+        c1.last_rumble = (0, 0)
+        c2.last_rumble = (0, 0)
+        c2.send_report(0, 0, 0, 0, 0, 0, 0)
+        time.sleep(0.08)
+        http_json(http_port, "POST", "/api/test/rumble", token, {"slot": 2, "large": 175, "small": 85})
+        ok = wait_until(lambda: ((c1.poll_rx(), c2.poll_rx()) and c2.last_rumble == (175, 85)))
+        assert ok, f"Post-soak P2 rumble not received: {c2.last_rumble}"
+        assert c1.last_rumble == (0, 0), f"Post-soak rumble leaked to P1: {c1.last_rumble}"
+        http_json(http_port, "POST", "/api/test/rumble", token, {"slot": 2, "large": 0, "small": 0})
+        assert wait_until(lambda: ((c2.poll_rx()) or True) and c2.last_rumble == (0, 0) and not tel()["players"][1]["rumbleActive"])
+        return "Post-soak P2 rumble (175,85)->(0,0) isolated from P1"
+
+    check("final_port_delivery_and_isolation", fc_ports_and_isolation)
+    check("final_xbox_ds4_mapping_and_triggers", fc_mapping_and_ds4_conv)
+    check("final_neutral_and_zero_stuck_keys", fc_neutral_no_stuck)
+    check("final_rumble_routing_and_cancellation", fc_rumble_routing)
+
+
 def write_markdown(report: dict, md_path: str):
+    tw = report["timed_workload"]
+    cm = tw["continuous_monitoring"]
+    cl = report["cleanup"]
     lines = [
         f"# DualPad v{report['version']} — {report['players']}-Player Mixed-Output Soak Report",
         "",
         f"- **Result:** {'PASS' if report['passed'] else 'FAIL'}",
         f"- **Backend:** `{report['backend']}` (`isMockHarness={report['is_mock_harness']}`)",
-        f"- **Duration:** {report['duration_secs_actual']} s (target {report['duration_secs_target']} s)",
-        f"- **Total input reports sent:** {report['reports_sent_total']:,} (simulated drops: {report['reports_dropped_sim']:,})",
-        f"- **Ping responses:** {report['pings_answered']:,} (median RTT {report['rtt_ms_median']} ms, p95 {report['rtt_ms_p95']} ms)",
-        f"- **WebSocket messages:** state `{report['ws_state_messages_rx']:,}` + telemetry `{report['ws_telemetry_messages_rx']:,}` ({report['ws_bytes_rx']:,} bytes)",
+        f"- **Timed Workload Duration:** {report['duration_secs_actual']} s (target {report['duration_secs_target']} s)",
+        f"- **Total Timed Input Reports Sent:** {report['reports_sent_total']:,} (simulated drops: {report['reports_dropped_sim']:,})",
+        f"- **Ping Responses (timed):** {report['pings_answered']:,} (median RTT {report['rtt_ms_median']} ms, p95 {report['rtt_ms_p95']} ms)",
+        f"- **WebSocket Messages (timed):** state `{report['ws_state_messages_rx']:,}` + telemetry `{report['ws_telemetry_messages_rx']:,}` ({report['ws_bytes_rx']:,} bytes)",
         f"- **Memory (RSS KiB):** initial {report['rss_kib']['initial']:,} → final {report['rss_kib']['final']:,} (peak {report['rss_kib']['peak']:,}, growth {report['rss_kib']['growth']:+,})",
         f"- **Open FDs:** initial {report['fds']['initial']} → final {report['fds']['final']} (delta {report['fds']['delta']:+d})",
         f"- **Threads:** initial {report['threads']['initial']} → final {report['threads']['final']} (delta {report['threads']['delta']:+d})",
         f"- **CPU %:** median {report['cpu_pct']['median']}%, max {report['cpu_pct']['max']}%",
         "",
-        "## Per-Player Backend Statistics",
+        "## Phase 1 — Initial Correctness Checkpoints",
         "",
-        "| Port | Mode | Active Kind | DS4 PID | Sent | Sim Drop | Server Rx | Accepted | Dup | OOO | Output Sub | KB Applied | Queue Max | Overflows |",
-        "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
-    for p in report["per_player"]:
+    for a in report["initial_checkpoints"]["assertions"]:
+        mark = "PASS" if a["passed"] else "FAIL"
+        lines.append(f"- **[{mark}]** `{a['name']}` — {a['detail']}")
+
+    lines += [
+        "",
+        "## Phase 2 — Timed Workload & Continuous Correctness Monitoring",
+        "",
+        f"- **Sampling windows:** {cm['sampling_windows_passed']} passed / {cm['sampling_windows_total']} total ({cm['sampling_windows_failed']} failed)",
+        f"- **Longest unexpected input stall:** {cm['longest_unexpected_input_stall_secs']} s",
+        f"- **Longest unexpected output stall:** {cm['longest_unexpected_output_stall_secs']} s",
+        f"- **Counter resets handled:** {cm['counter_resets_handled']}",
+        f"- **Generation replacements observed:** {cm['generation_replacements_observed']}",
+        f"- **Max queue depth observed:** {cm['max_queue_depth_observed']}",
+        f"- **Total queue overflow drops:** {cm['total_queue_overflow_drops']}",
+        "",
+        "### Per-Player Timed Deltas & Cumulative Backend Statistics",
+        "",
+        "| Port | Mode | Active Kind | DS4 PID | Sent (timed) | Sim Drop | Accepted Δ | Xbox Δ | DS4 Δ | KB Δ | Output Total (cum) | Queue Max | Overflows (Δ) |",
+        "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for p in tw["per_player"]:
         pid_str = f"0x{p['ds4_product_id']:04X}" if p["ds4_product_id"] else "—"
         lines.append(
             f"| P{p['slot']} | {p['configured_mode']} | {p['active_kind'] or 'none'} | {pid_str} | "
-            f"{p['reports_sent']:,} | {p['reports_dropped_sim']:,} | {p['server_received']:,} | "
-            f"{p['accepted']:,} | {p['dup_rejected']:,} | {p['ooo_rejected']:,} | "
-            f"{p['output_submitted']:,} | {p['keyboard_applied']:,} | {p['queue_depth_max']} | {p['queue_overflow_drops']} |"
+            f"{p['reports_sent']:,} | {p['reports_dropped_sim']:,} | {p['accepted_delta']:,} | "
+            f"{p['xbox_delta']:,} | {p['ds4_delta']:,} | {p['keyboard_delta']:,} | "
+            f"{p['output_submitted']:,} | {p['queue_depth_max']} | {p['queue_overflow_drops_delta']} |"
         )
-    lines += ["", "## Deterministic Correctness Assertions", ""]
-    for a in report["assertions"]:
+
+    lines += ["", "### Exercised & Verified Cycles", ""]
+    for k, v in tw["cycles"].items():
+        lines.append(f"- `{k}`: {v}")
+
+    lines += ["", "## Phase 3 — Final Functional Correctness Checks (Pre-Cleanup)", ""]
+    for a in report["final_correctness_checks"]["assertions"]:
         mark = "PASS" if a["passed"] else "FAIL"
         lines.append(f"- **[{mark}]** `{a['name']}` — {a['detail']}")
-    lines += ["", "## Exercised Cycles", ""]
-    for k, v in report["cycles"].items():
-        lines.append(f"- `{k}`: {v}")
+
+    lines += [
+        "",
+        "## Phase 4 — Final Cleanup Verification",
+        "",
+        f"- **Passed:** {cl['passed']}",
+        f"- **Remaining connected players:** {cl['connected_after_disconnect']}",
+        f"- **Ghost virtual controllers:** {cl['ghost_controllers_after_disconnect']}",
+        f"- **Stuck OS keyboard keys:** {cl['stuck_os_keys']}",
+        f"- **Stuck refcount keyboard keys:** {cl['stuck_refcount_keys']}",
+        f"- **Non-neutral reports:** {cl['non_neutral_reports']}",
+    ]
     if report["failures"]:
         lines += ["", "## Failures", ""] + [f"- {f}" for f in report["failures"]]
     lines += [
         "",
-        "> Cloud mock-backend soak test only (`dualpad-test-harness`). Does not validate physical Windows ViGEmBus, real Xbox/DS4 game recognition, or physical Wi-Fi RF conditions.",
+        "> Cloud mock-backend soak test only (`dualpad-test-harness`). Does not validate physical Windows ViGEmBus, real Xbox/DS4 game recognition, real Wi-Fi latency, or physical Android sensors.",
         "",
     ]
     with open(md_path, "w", encoding="utf-8") as f:
@@ -705,15 +1316,27 @@ def main():
     ws = None
     clients = []
     samples = []
-    assertions = []
+    initial_assertions = []
+    final_assertions = []
     cycles = {
-        "swaps": 0, "profile_switches": 0, "style_toggles": 0,
-        "stale_pauses": 0, "rumbles": 0, "reconnect_cycles": 0, "p4_mode_toggles": 0,
+        "swaps": 0,
+        "swap_transitions_verified": 0,
+        "swap_roundtrips_verified": 0,
+        "profile_switches": 0,
+        "style_toggles": 0,
+        "stale_pauses": 0,
+        "rumbles": 0,
+        "reconnect_cycles": 0,
+        "reconnects_verified": 0,
+        "p4_mode_toggles": 0,
+        "backend_transitions_to_ds4_verified": 0,
+        "backend_transitions_to_xbox_verified": 0,
     }
     failures = []
     rng = random.Random(20261228)
     backend_name = "unknown"
     is_mock_harness = False
+    monitor = ContinuousCorrectnessMonitor(stall_threshold_secs=max(9.5, args.sample_interval_secs * 0.95))
     t_start = time.monotonic()
 
     try:
@@ -755,48 +1378,111 @@ def main():
             cli.sock.setblocking(False)
             clients.append(cli)
 
-        # Warm up all 4 sessions & confirm mixed output modes BEFORE soaking
-        for i in range(20):
-            for idx, cli in enumerate(clients):
-                cli.send_report(0x1000 if (i + idx) % 2 else 0, i * 10, 255 - i * 10, 10000, -5000, -4000, 6000)
-                cli.poll_rx()
+        # Warm up all sessions & confirm mixed output modes BEFORE initial checkpoints
+        frame_ref = [0]
+        for _ in range(20):
+            tick_active_clients(clients, frame_ref, rng, drop_prob=0.0)
             time.sleep(1.0 / 60.0)
 
+        # Phase A — Initial correctness checkpoints
         if is_mock_harness and num_players == 4:
-            run_checkpoints(http_port, token, clients, assertions, failures)
+            run_checkpoints(http_port, token, clients, initial_assertions, failures)
             if failures:
                 raise RuntimeError(f"Initial correctness checkpoints failed: {failures}")
 
+        # Phase B — Fresh post-checkpoint baseline for the timed workload
+        if is_mock_harness:
+            configure_mixed_ports(http_port, token)
+        for _ in range(12):
+            tick_active_clients(clients, frame_ref, rng, drop_prob=0.0)
+            time.sleep(1.0 / 60.0)
+        time.sleep(0.08)
+
+        timed_baseline_tel = http_json(http_port, "GET", "/api/test/telemetry") if is_mock_harness else http_json(http_port, "GET", "/api/info")
+        base_client_sent = {c.slot: c.reports_sent for c in clients}
+        base_client_drop = {c.slot: c.reports_dropped_sim for c in clients}
+        base_client_rtts_len = {c.slot: len(c.rtts_ms) for c in clients}
+        base_ws_state = ws.state_messages
+        base_ws_tel = ws.telemetry_messages
+        base_ws_bytes = ws.bytes_rx
+
+        expected_modes = {
+            p["slot"]: p["settings"]["outputMode"]
+            for p in timed_baseline_tel["players"][:num_players]
+        }
+        expected_devs = {
+            c.slot: c.dev_id.hex()
+            for c in clients
+        }
         t_start = time.monotonic()
+        if is_mock_harness:
+            monitor.set_baseline(0.0, timed_baseline_tel, expected_modes, expected_devs)
+
         baseline, prev_cpu, prev_time = read_proc_sample(proc.pid, None, None)
         samples.append({"t_sec": 0, **baseline})
 
+        last_sent_snap = {c.slot: c.reports_sent for c in clients}
         cycle_interval = 120 if args.duration_secs >= 240 else max(25, args.duration_secs // 2)
-        next_sample = time.monotonic() + args.sample_interval_secs
-        next_ping = time.monotonic() + 1.0
-        next_cycle = time.monotonic() + cycle_interval
-        end_at = time.monotonic() + args.duration_secs
-        frame = 0
+        next_sample = t_start + args.sample_interval_secs
+        next_ping = t_start + 1.0
+        next_cycle = t_start + cycle_interval
+        end_at = t_start + args.duration_secs
         swap_idx = 0
         p4_is_ds4 = False
+
+        def current_sent_deltas():
+            nonlocal last_sent_snap
+            cur = {c.slot: c.reports_sent for c in clients}
+            deltas = {s: max(0, cur.get(s, 0) - last_sent_snap.get(s, 0)) for s in cur}
+            last_sent_snap = cur
+            return deltas
+
+        def poll_tel():
+            return http_json(http_port, "GET", "/api/test/telemetry")
+
+        def verify_fresh_progress(slots_to_check: list, pre_tel: dict, label: str, timeout: float = 4.0):
+            pre_map = {int(p["slot"]): p for p in pre_tel["players"]}
+            seen_ok = {s: False for s in slots_to_check}
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                tick_active_clients(clients, frame_ref, rng, drop_prob=0.0)
+                snap = poll_tel()
+                snap_map = {int(p["slot"]): p for p in snap["players"]}
+                for s in slots_to_check:
+                    if seen_ok[s]:
+                        continue
+                    sp = snap_map[s]
+                    pr = pre_map[s]
+                    mode = expected_modes[s]
+                    out = sp.get("output") or {}
+                    acc_ok = int(sp["acceptedPackets"]) > int(pr["acceptedPackets"])
+                    gen_ok = int(sp["outputGen"]) > int(pr["outputGen"])
+                    out_ok = backend_counter_for_mode(mode, sp) > backend_counter_for_mode(mode, pr)
+                    dev_ok = _norm_dev_id(sp.get("deviceId")) == _norm_dev_id(expected_devs[s])
+                    if mode == "xbox":
+                        kind_ok = out.get("activePlugged") and out.get("activeKind") == "xbox" and int(out.get("activeGeneration", 0)) >= int(sp["outputGen"])
+                    elif mode == "ds4":
+                        kind_ok = (
+                            out.get("activePlugged")
+                            and out.get("activeKind") == "ds4"
+                            and out.get("ds4ProductId") == expected_ds4_pid_for_slot(s)
+                            and int(out.get("activeGeneration", 0)) >= int(sp["outputGen"])
+                        )
+                    else:
+                        kind_ok = (not out.get("activePlugged")) and out.get("activeKind") is None
+                    if sp.get("connected") and sp["settings"]["outputMode"] == mode and dev_ok and gen_ok and kind_ok and acc_ok and out_ok:
+                        seen_ok[s] = True
+                if all(seen_ok.values()):
+                    return snap
+                time.sleep(0.03)
+            missing = [s for s, ok in seen_ok.items() if not ok]
+            raise RuntimeError(f"{label} failed verification for slots={missing}")
 
         while time.monotonic() < end_at:
             if proc.poll() is not None:
                 raise RuntimeError(f"Server exited unexpectedly with code {proc.returncode}")
             now = time.monotonic()
-            frame += 1
-            for idx, cli in enumerate(clients):
-                dpad = DPAD_CYCLE[(frame // 8 + idx) % len(DPAD_CYCLE)]
-                turbo_bit = 0x1000 if ((frame // (4 + idx)) % 2 == 0) else 0
-                lt = (frame * (3 + idx)) % 256
-                rt = (255 - frame * (2 + idx)) % 256
-                lx = ((frame * (719 + idx * 113)) % 60000) - 30000
-                ly = ((frame * (521 + idx * 97)) % 60000) - 30000
-                rx = ((frame * (389 + idx * 61)) % 60000) - 30000
-                ry = ((frame * (277 + idx * 43)) % 60000) - 30000
-                drop_sim = rng.random() < 0.01
-                cli.send_report(dpad | turbo_bit, lt, rt, lx, ly, rx, ry, drop_sim=drop_sim)
-                cli.poll_rx()
+            tick_active_clients(clients, frame_ref, rng, drop_prob=0.01)
 
             if now >= next_ping:
                 for cli in clients:
@@ -807,103 +1493,167 @@ def main():
                 next_cycle = now + cycle_interval
                 swap_idx += 1
                 a, b = PAIRWISE_SWAPS[swap_idx % len(PAIRWISE_SWAPS)] if num_players >= 4 else (1, min(num_players, 2))
-                http_json(http_port, "POST", "/api/swap", token, {"from": a, "to": b})
-                cycles["swaps"] += 1
-                time.sleep(0.08)
-                http_json(http_port, "POST", "/api/swap", token, {"from": a, "to": b})
-                cycles["swaps"] += 1
+                if is_mock_harness:
+                    pre_swap1 = poll_tel()
+                    t_rel = time.monotonic() - t_start
+                    expected_devs[a], expected_devs[b] = expected_devs[b], expected_devs[a]
+                    monitor.begin_swap(a, b, t_rel, grace_secs=8.0)
+                    http_json(http_port, "POST", "/api/swap", token, {"from": a, "to": b})
+                    cycles["swaps"] += 1
+                    mid_tel = verify_fresh_progress([a, b], pre_swap1, f"cycle {swap_idx} swap {a}<->{b}")
+                    cycles["swap_transitions_verified"] += 1
+
+                    # Swap back and verify restored identity + output progress
+                    t_rel = time.monotonic() - t_start
+                    expected_devs[a], expected_devs[b] = expected_devs[b], expected_devs[a]
+                    monitor.begin_swap(a, b, t_rel, grace_secs=8.0)
+                    http_json(http_port, "POST", "/api/swap", token, {"from": a, "to": b})
+                    cycles["swaps"] += 1
+                    verify_fresh_progress([a, b], mid_tel, f"cycle {swap_idx} swap-back {a}<->{b}")
+                    cycles["swap_transitions_verified"] += 1
+                    cycles["swap_roundtrips_verified"] += 1
+                else:
+                    http_json(http_port, "POST", "/api/swap", token, {"from": a, "to": b})
+                    cycles["swaps"] += 1
+                    time.sleep(0.08)
+                    http_json(http_port, "POST", "/api/swap", token, {"from": a, "to": b})
+                    cycles["swaps"] += 1
 
                 if is_mock_harness and num_players == 4:
                     p4_is_ds4 = not p4_is_ds4
                     want_p4 = "ds4" if p4_is_ds4 else "xbox"
+                    pre_p4 = poll_tel()
+                    expected_modes[4] = want_p4
+                    monitor.begin_mode_transition(4, want_p4, time.monotonic() - t_start, grace_secs=8.0)
                     http_json(http_port, "POST", "/api/players/4", token, {"outputMode": want_p4})
                     cycles["p4_mode_toggles"] += 1
-                    time.sleep(0.08)
+                    verify_fresh_progress([4], pre_p4, f"cycle {swap_idx} P4->{want_p4}")
+                    if want_p4 == "ds4":
+                        cycles["backend_transitions_to_ds4_verified"] += 1
+                    else:
+                        cycles["backend_transitions_to_xbox_verified"] += 1
+
+                    c2 = find_client_by_slot(clients, 2)
+                    c2.last_rumble = (0, 0)
                     http_json(http_port, "POST", "/api/test/rumble", token, {"slot": 2, "large": 180, "small": 90})
                     cycles["rumbles"] += 1
-                    time.sleep(0.08)
+                    r_ok = wait_until(lambda: (tick_active_clients(clients, frame_ref, rng, drop_prob=0.0) or True) and c2.last_rumble == (180, 90), timeout=1.5, interval=0.02)
+                    if not r_ok:
+                        failures.append(f"Cycle {swap_idx}: P2 rumble inject not received")
                     http_json(http_port, "POST", "/api/test/rumble", token, {"slot": 2, "large": 0, "small": 0})
-                clients[0].toggle_style()
-                cycles["style_toggles"] += 1
+                    wait_until(lambda: (tick_active_clients(clients, frame_ref, rng, drop_prob=0.0) or True) and c2.last_rumble == (0, 0), timeout=1.5, interval=0.02)
 
-                # Periodic manual disconnect + auto reject + intentional reconnect on P1
+                c1_style = find_client_by_slot(clients, 1)
+                if c1_style:
+                    c1_style.toggle_style()
+                    cycles["style_toggles"] += 1
+
+                # Periodic manual disconnect + auto reject(8) + verified intentional reconnect on P1
                 c1 = find_client_by_slot(clients, 1)
                 if c1:
-                    http_json(http_port, "POST", "/api/players/1/disconnect", token, {})
-                    time.sleep(0.1)
-                    st_rej = c1.reconnect(user_initiated=False, allow_err_status=STATUS_ERR_MANUAL_DISCONNECT)
-                    if st_rej != STATUS_ERR_MANUAL_DISCONNECT:
-                        failures.append(f"Cycle {swap_idx}: auto-reconnect after manual disconnect returned {st_rej}")
-                    c1.reconnect(user_initiated=True)
-                    c1.sock.setblocking(False)
-                    cycles["reconnect_cycles"] += 1
+                    if is_mock_harness:
+                        pre_disc = poll_tel()
+                        dev1_hex = c1.dev_id.hex()
+                        monitor.begin_intentional_disconnect(1, time.monotonic() - t_start, grace_secs=8.0)
+                        http_json(http_port, "POST", "/api/players/1/disconnect", token, {})
+                        disc_ok = wait_until(
+                            lambda: (tick_active_clients(clients, frame_ref, rng, exclude_slots=(1,), drop_prob=0.0) or True)
+                            and (snap := poll_tel()["players"][0])
+                            and (not snap["connected"])
+                            and (not snap["output"]["activePlugged"]),
+                            timeout=2.0,
+                            interval=0.04,
+                        )
+                        if not disc_ok:
+                            failures.append(f"Cycle {swap_idx}: P1 did not disconnect/unplug cleanly")
+                        st_rej = c1.reconnect(user_initiated=False, allow_err_status=STATUS_ERR_MANUAL_DISCONNECT)
+                        if st_rej != STATUS_ERR_MANUAL_DISCONNECT:
+                            failures.append(f"Cycle {swap_idx}: auto-reconnect after manual disconnect returned {st_rej}")
+                        monitor.begin_reconnect(1, dev1_hex, time.monotonic() - t_start, grace_secs=8.0)
+                        c1.reconnect(user_initiated=True)
+                        c1.sock.setblocking(False)
+                        cycles["reconnect_cycles"] += 1
+                        verify_fresh_progress([1], pre_disc, f"cycle {swap_idx} P1 reconnect")
+                        cycles["reconnects_verified"] += 1
+                    else:
+                        http_json(http_port, "POST", "/api/players/1/disconnect", token, {})
+                        time.sleep(0.1)
+                        st_rej = c1.reconnect(user_initiated=False, allow_err_status=STATUS_ERR_MANUAL_DISCONNECT)
+                        if st_rej != STATUS_ERR_MANUAL_DISCONNECT:
+                            failures.append(f"Cycle {swap_idx}: auto-reconnect after manual disconnect returned {st_rej}")
+                        c1.reconnect(user_initiated=True)
+                        c1.sock.setblocking(False)
+                        cycles["reconnect_cycles"] += 1
+
+                # Keep snapshot delta tracking fresh after transition helpers sent extra packets
+                last_sent_snap = {c.slot: c.reports_sent for c in clients}
 
             if now >= next_sample:
                 s, prev_cpu, prev_time = read_proc_sample(proc.pid, prev_cpu, prev_time)
-                samples.append({"t_sec": round(now - t_start, 1), **s})
+                t_rel = round(now - t_start, 1)
+                samples.append({"t_sec": t_rel, **s})
+                if is_mock_harness:
+                    sample_tel = poll_tel()
+                    win_v = monitor.sample_window(t_rel, sample_tel, sent_deltas=current_sent_deltas(), changing_input=True)
+                    for v in win_v:
+                        failures.append(f"continuous_monitor[t={t_rel}s]: {v}")
                 next_sample = now + args.sample_interval_secs
 
             time.sleep(max(0.0, (1.0 / 60.0) - 0.002))
 
+        t_end_rel = round(time.monotonic() - t_start, 2)
         final_sample, _, _ = read_proc_sample(proc.pid, prev_cpu, prev_time)
-        samples.append({"t_sec": round(time.monotonic() - t_start, 1), **final_sample})
+        samples.append({"t_sec": t_end_rel, **final_sample})
 
-        # Capture telemetry snapshot while all 4 players are live
+        # Capture timed-workload-end telemetry snapshot while all 4 players are live
         end_tel = http_json(http_port, "GET", "/api/test/telemetry") if is_mock_harness else http_json(http_port, "GET", "/api/info")
         if is_mock_harness:
-            assert_players = end_tel["players"]
-            # Confirm P1=xbox, P2=ds4, P3=keyboard never fell back unexpectedly
-            if assert_players[0]["output"]["xboxReportsSubmitted"] == 0:
-                failures.append("P1 submitted 0 mock Xbox reports during soak")
-            if assert_players[1]["output"]["ds4ReportsSubmitted"] == 0:
-                failures.append("P2 submitted 0 mock DS4 reports during soak")
-            if assert_players[2]["keyboardReportsApplied"] == 0:
-                failures.append("P3 applied 0 keyboard reports during soak")
-            if cycles["p4_mode_toggles"] > 0 and assert_players[3]["output"]["ds4ReportsSubmitted"] == 0:
-                failures.append("P4 never submitted DS4 reports during alternating soak")
-            if assert_players[3]["output"]["xboxReportsSubmitted"] == 0:
-                failures.append("P4 submitted 0 Xbox reports during alternating soak")
-            # Confirm zero unexpected overflow
-            for p in assert_players:
-                if p["output"]["queueOverflowDrops"] > 0:
-                    failures.append(f"P{p['slot']} experienced queueOverflowDrops={p['output']['queueOverflowDrops']}")
+            win_v = monitor.sample_window(t_end_rel, end_tel, sent_deltas=current_sent_deltas(), changing_input=True)
+            for v in win_v:
+                failures.append(f"continuous_monitor[t={t_end_rel}s]: {v}")
 
-        # Final cleanup verification: disconnect all players cleanly
-        http_json(http_port, "POST", "/api/players/disconnect-all", token, {})
-        time.sleep(0.2)
-        after_disc = http_json(http_port, "GET", "/api/test/telemetry") if is_mock_harness else http_json(http_port, "GET", "/api/info")
-        for p in after_disc["players"]:
-            if p["connected"]:
-                failures.append(f"P{p['slot']} remained connected after disconnect-all")
-            if is_mock_harness and p["output"]["activePlugged"]:
-                failures.append(f"P{p['slot']} ghost controller remained plugged after disconnect-all")
-        if is_mock_harness and after_disc["keyboard"]["osHeldKeys"]:
-            failures.append(f"Keyboard keys stuck after disconnect-all: {after_disc['keyboard']['osHeldKeys']}")
+        # Compute timed-workload-only deltas
+        timed_sent_total = sum(c.reports_sent - base_client_sent.get(c.slot, 0) for c in clients)
+        timed_drop_total = sum(c.reports_dropped_sim - base_client_drop.get(c.slot, 0) for c in clients)
+        timed_rtts = []
+        for c in clients:
+            timed_rtts.extend(c.rtts_ms[base_client_rtts_len.get(c.slot, 0):])
+        timed_ws_state = ws.state_messages - base_ws_state
+        timed_ws_tel = ws.telemetry_messages - base_ws_tel
+        timed_ws_bytes = ws.bytes_rx - base_ws_bytes
 
-        all_rtts = [r for c in clients for r in c.rtts_ms]
-        rss_vals = [s["rss_kib"] for s in samples]
-        cpu_vals = [s["cpu_pct"] for s in samples[1:]] or [0.0]
         per_player = []
+        base_players_map = {int(p["slot"]): p for p in timed_baseline_tel["players"]}
         for idx in range(len(clients)):
-            c = find_client_by_slot(clients, idx + 1) or clients[idx]
+            slot = idx + 1
+            c = find_client_by_slot(clients, slot) or clients[idx]
             ps = end_tel["players"][idx]
+            bp = base_players_map[slot]
             out = ps.get("output", {})
+            bout = bp.get("output", {})
+            sent_d = c.reports_sent - base_client_sent.get(slot, 0)
+            drop_d = c.reports_dropped_sim - base_client_drop.get(slot, 0)
+            c_rtts = c.rtts_ms[base_client_rtts_len.get(slot, 0):]
             per_player.append({
-                "slot": idx + 1,
+                "slot": slot,
                 "configured_mode": ps["settings"]["outputMode"],
                 "active_kind": out.get("activeKind"),
                 "ds4_product_id": out.get("ds4ProductId"),
                 "active_generation": ps.get("outputGen", 0),
-                "reports_sent": c.reports_sent,
-                "reports_dropped_sim": c.reports_dropped_sim,
+                "reports_sent": sent_d,
+                "reports_dropped_sim": drop_d,
                 "server_received": ps.get("receivedPackets", 0),
                 "accepted": ps.get("acceptedPackets", 0),
+                "accepted_delta": int(ps.get("acceptedPackets", 0)) - int(bp.get("acceptedPackets", 0)),
                 "dup_rejected": ps.get("dupPackets", 0),
                 "ooo_rejected": ps.get("oooPackets", 0),
                 "output_submitted": out.get("reportsSubmittedTotal", 0),
                 "xbox_submitted": out.get("xboxReportsSubmitted", 0),
                 "ds4_submitted": out.get("ds4ReportsSubmitted", 0),
                 "keyboard_applied": ps.get("keyboardReportsApplied", 0),
+                "xbox_delta": int(out.get("xboxReportsSubmitted", 0)) - int(bout.get("xboxReportsSubmitted", 0)),
+                "ds4_delta": int(out.get("ds4ReportsSubmitted", 0)) - int(bout.get("ds4ReportsSubmitted", 0)),
+                "keyboard_delta": int(ps.get("keyboardReportsApplied", 0)) - int(bp.get("keyboardReportsApplied", 0)),
                 "digital_transitions": out.get("digitalTransitionsObserved", 0),
                 "neutralizations": out.get("neutralizationsObserved", 0),
                 "plug_count": out.get("plugCount", 0),
@@ -911,12 +1661,65 @@ def main():
                 "replace_count": out.get("replaceCount", 0),
                 "queue_depth_max": out.get("queueDepthMax", 0),
                 "queue_overflow_drops": out.get("queueOverflowDrops", 0),
+                "queue_overflow_drops_delta": int(out.get("queueOverflowDrops", 0)) - int(bout.get("queueOverflowDrops", 0)),
                 "rumble_inject_count": out.get("rumbleInjectCount", 0),
-                "rtt_ms_median": round(statistics.median(c.rtts_ms), 3) if c.rtts_ms else 0.0,
-                "rtt_ms_p95": pct(c.rtts_ms, 0.95),
+                "rtt_ms_median": round(statistics.median(c_rtts), 3) if c_rtts else 0.0,
+                "rtt_ms_p95": pct(c_rtts, 0.95),
             })
 
+        if is_mock_harness:
+            cm_summary = monitor.summary()
+            p_map = {p["slot"]: p for p in per_player}
+            if p_map[1]["xbox_delta"] <= 0:
+                failures.append("P1 had 0 mock Xbox report progress during timed workload")
+            if p_map[2]["ds4_delta"] <= 0:
+                failures.append("P2 had 0 mock DS4 report progress during timed workload")
+            if p_map[3]["keyboard_delta"] <= 0:
+                failures.append("P3 had 0 keyboard report progress during timed workload")
+            if cycles["p4_mode_toggles"] > 0 and p_map[4]["ds4_delta"] <= 0:
+                failures.append("P4 had 0 DS4 report progress during alternating timed workload")
+            if p_map[4]["xbox_delta"] <= 0:
+                failures.append("P4 had 0 Xbox report progress during timed workload")
+        else:
+            cm_summary = monitor.summary()
+
+        # Phase C — Final functional correctness check (post-soak, pre-cleanup)
+        if is_mock_harness and num_players == 4:
+            run_final_correctness_checks(http_port, token, clients, expected_modes, final_assertions, failures)
+
+        # Phase D — Final cleanup verification: disconnect all players cleanly
+        http_json(http_port, "POST", "/api/players/disconnect-all", token, {})
+        time.sleep(0.25)
+        after_disc = http_json(http_port, "GET", "/api/test/telemetry") if is_mock_harness else http_json(http_port, "GET", "/api/info")
+        connected_after = sum(1 for p in after_disc["players"] if p["connected"])
+        ghost_after = sum(1 for p in after_disc["players"] if is_mock_harness and p["output"]["activePlugged"])
+        non_neutral_after = sum(1 for p in after_disc["players"] if not is_neutral_report(p.get("report")))
+        stuck_os_keys = len(after_disc["keyboard"]["osHeldKeys"]) if is_mock_harness else 0
+        stuck_ref_keys = len(after_disc["keyboard"]["refcountHeld"]) if is_mock_harness else 0
+        for p in after_disc["players"]:
+            if p["connected"]:
+                failures.append(f"cleanup: P{p['slot']} remained connected after disconnect-all")
+            if is_mock_harness and p["output"]["activePlugged"]:
+                failures.append(f"cleanup: P{p['slot']} ghost controller remained plugged after disconnect-all")
+            if not is_neutral_report(p.get("report")):
+                failures.append(f"cleanup: P{p['slot']} report remained non-neutral after disconnect-all")
+        if is_mock_harness and after_disc["keyboard"]["osHeldKeys"]:
+            failures.append(f"cleanup: Keyboard keys stuck after disconnect-all: {after_disc['keyboard']['osHeldKeys']}")
+        if is_mock_harness and after_disc["keyboard"]["refcountHeld"]:
+            failures.append(f"cleanup: Keyboard refcount keys stuck after disconnect-all: {after_disc['keyboard']['refcountHeld']}")
+
+        cleanup_summary = {
+            "passed": (connected_after == 0 and ghost_after == 0 and non_neutral_after == 0 and stuck_os_keys == 0 and stuck_ref_keys == 0),
+            "connected_after_disconnect": connected_after,
+            "ghost_controllers_after_disconnect": ghost_after,
+            "non_neutral_reports": non_neutral_after,
+            "stuck_os_keys": stuck_os_keys,
+            "stuck_refcount_keys": stuck_ref_keys,
+        }
+
         # Sanity resource bounds
+        rss_vals = [s["rss_kib"] for s in samples]
+        cpu_vals = [s["cpu_pct"] for s in samples[1:]] or [0.0]
         rss_growth = rss_vals[-1] - rss_vals[0]
         if rss_growth > 32768:
             failures.append(f"RSS grew by {rss_growth} KiB (> 32 MiB)")
@@ -934,15 +1737,15 @@ def main():
             "is_mock_harness": is_mock_harness,
             "players": num_players,
             "duration_secs_target": args.duration_secs,
-            "duration_secs_actual": round(time.monotonic() - t_start, 2),
-            "reports_sent_total": sum(c.reports_sent for c in clients),
-            "reports_dropped_sim": sum(c.reports_dropped_sim for c in clients),
-            "pings_answered": len(all_rtts),
-            "rtt_ms_median": round(statistics.median(all_rtts), 3) if all_rtts else 0.0,
-            "rtt_ms_p95": pct(all_rtts, 0.95),
-            "ws_state_messages_rx": ws.state_messages,
-            "ws_telemetry_messages_rx": ws.telemetry_messages,
-            "ws_bytes_rx": ws.bytes_rx,
+            "duration_secs_actual": t_end_rel,
+            "reports_sent_total": timed_sent_total,
+            "reports_dropped_sim": timed_drop_total,
+            "pings_answered": len(timed_rtts),
+            "rtt_ms_median": round(statistics.median(timed_rtts), 3) if timed_rtts else 0.0,
+            "rtt_ms_p95": pct(timed_rtts, 0.95),
+            "ws_state_messages_rx": timed_ws_state,
+            "ws_telemetry_messages_rx": timed_ws_tel,
+            "ws_bytes_rx": timed_ws_bytes,
             "rss_kib": {
                 "initial": rss_vals[0],
                 "final": rss_vals[-1],
@@ -963,9 +1766,27 @@ def main():
                 "median": round(statistics.median(cpu_vals), 2),
                 "max": round(max(cpu_vals), 2),
             },
+            "initial_checkpoints": {
+                "passed": all(a["passed"] for a in initial_assertions),
+                "assertions": initial_assertions,
+            },
+            "timed_workload": {
+                "duration_secs_actual": t_end_rel,
+                "reports_sent_total": timed_sent_total,
+                "reports_dropped_sim": timed_drop_total,
+                "cycles": cycles,
+                "per_player": per_player,
+                "continuous_monitoring": cm_summary,
+            },
+            "final_correctness_checks": {
+                "passed": all(a["passed"] for a in final_assertions),
+                "assertions": final_assertions,
+            },
+            "cleanup": cleanup_summary,
+            # Legacy top-level keys retained for convenience
             "cycles": cycles,
             "per_player": per_player,
-            "assertions": assertions,
+            "assertions": initial_assertions + final_assertions,
             "failures": failures,
         }
         os.makedirs(os.path.dirname(os.path.abspath(args.report)), exist_ok=True)
@@ -977,10 +1798,10 @@ def main():
             "backend": report["backend"],
             "duration_secs": report["duration_secs_actual"],
             "reports_sent": report["reports_sent_total"],
-            "ws_state": report["ws_state_messages_rx"],
-            "ws_telemetry": report["ws_telemetry_messages_rx"],
-            "assertions_passed": sum(1 for a in assertions if a["passed"]),
-            "assertions_total": len(assertions),
+            "sampling_windows": f"{cm_summary['sampling_windows_passed']}/{cm_summary['sampling_windows_total']}",
+            "initial_assertions": f"{sum(1 for a in initial_assertions if a['passed'])}/{len(initial_assertions)}",
+            "final_assertions": f"{sum(1 for a in final_assertions if a['passed'])}/{len(final_assertions)}",
+            "cleanup_passed": cleanup_summary["passed"],
             "failures": failures,
         }, indent=2))
         if not report["passed"]:
