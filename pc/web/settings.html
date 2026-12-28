@@ -4,172 +4,273 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="dualpad-token" content="__DUALPAD_ADMIN_TOKEN__" />
-  <title>DualPad PC v1.1.0 — 2-Player Wi-Fi Gamepad Hub</title>
+  <title>DualPad PC v1.2.0-beta.1 — 4-Player Wi-Fi Gamepad Hub</title>
   <style>
     :root {
-      --bg: #070a12; --card: #111827; --in: #0a0f1d;
-      --border: rgba(148,163,184,.16); --text: #f8fafc; --muted: #94a3b8;
-      --p1: #38bdf8; --p2: #fb923c; --green: #22c55e; --amber: #f59e0b; --red: #f43f5e;
+      --bg: #070a12;
+      --surface: #0f172a;
+      --card: rgba(17, 24, 39, 0.94);
+      --in: #090e1a;
+      --border: rgba(148, 163, 184, 0.18);
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --p1: #3b82f6;
+      --p2: #22c55e;
+      --p3: #f97316;
+      --p4: #a855f7;
+      --cyan: #38bdf8;
+      --amber: #f59e0b;
+      --red: #f43f5e;
     }
     * { box-sizing: border-box; }
+    html, body { max-width: 100%; overflow-x: hidden; }
     body {
-      margin: 0; color: var(--text); min-height: 100vh;
-      font-family: 'Inter', system-ui, -apple-system, sans-serif;
-      background: radial-gradient(circle at 12% -10%, rgba(56,189,248,.13), transparent 40%),
-                  radial-gradient(circle at 88% 0%, rgba(251,146,60,.13), transparent 40%), var(--bg);
+      margin: 0;
+      color: var(--text);
+      min-height: 100vh;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      background:
+        radial-gradient(circle at 8% -10%, rgba(59, 130, 246, 0.16), transparent 36%),
+        radial-gradient(circle at 92% 0%, rgba(168, 85, 247, 0.14), transparent 36%),
+        radial-gradient(circle at 50% 100%, rgba(34, 197, 94, 0.08), transparent 45%),
+        var(--bg);
     }
-    .shell { max-width: 1220px; margin: 0 auto; padding: 16px 20px 44px; }
+    .shell { max-width: 1360px; margin: 0 auto; padding: 14px 16px 40px; }
     .topbar {
       display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
-      padding: 12px 16px; background: rgba(17,24,39,.88); border: 1px solid var(--border);
-      border-radius: 18px; margin-bottom: 14px;
+      padding: 12px 16px; background: var(--card); border: 1px solid var(--border);
+      border-radius: 16px; margin-bottom: 12px;
     }
-    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
     .logo {
-      width: 42px; height: 42px; border-radius: 13px; display: grid; place-items: center; font-size: 20px; font-weight: 800;
-      background: linear-gradient(135deg, #0ea5e9, #fb923c); color: #050811;
+      width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center;
+      font-size: 16px; font-weight: 900; flex: none;
+      background: linear-gradient(135deg, #3b82f6, #22c55e, #f97316, #a855f7);
+      color: #050811;
     }
+    .title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .title { font-weight: 800; font-size: 18px; }
-    .ver { font-size: 11px; color: #7dd3fc; font-weight: 700; margin-left: 6px; padding: 2px 7px; border-radius: 999px; background: rgba(56,189,248,.16); }
-    .sub { font-size: 12.5px; color: var(--muted); }
-    .pill { font-size: 11.5px; font-weight: 700; padding: 4px 10px; border-radius: 999px; background: rgba(148,163,184,.16); white-space: nowrap; }
-    .pill.green { background: rgba(34,197,94,.16); color: #4ade80; }
-    .pill.amber { background: rgba(245,158,11,.18); color: #fcd34d; }
-    .pill.red { background: rgba(244,63,94,.18); color: #fda4af; }
-    .pill.p1 { background: rgba(56,189,248,.18); color: #7dd3fc; }
-    .pill.p2 { background: rgba(251,146,60,.18); color: #fdba74; }
-    .alert-stack { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
+    .ver {
+      font-size: 11px; color: #93c5fd; font-weight: 700;
+      padding: 2px 8px; border-radius: 999px; background: rgba(59, 130, 246, 0.18);
+      border: 1px solid rgba(59, 130, 246, 0.35);
+    }
+    .sub { font-size: 12px; color: var(--muted); }
+    .top-badges { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .pill {
+      font-size: 11.5px; font-weight: 700; padding: 4px 10px; border-radius: 999px;
+      background: rgba(148, 163, 184, 0.16); color: #e2e8f0; white-space: nowrap;
+    }
+    .pill.green { background: rgba(34, 197, 94, 0.16); color: #86efac; }
+    .pill.amber { background: rgba(245, 158, 11, 0.18); color: #fde68a; }
+    .pill.red { background: rgba(244, 63, 94, 0.18); color: #fda4af; }
+    .pill.blue { background: rgba(59, 130, 246, 0.2); color: #93c5fd; }
+    .pill.p1 { background: rgba(59, 130, 246, 0.2); color: #93c5fd; border: 1px solid rgba(59, 130, 246, 0.45); }
+    .pill.p2 { background: rgba(34, 197, 94, 0.2); color: #86efac; border: 1px solid rgba(34, 197, 94, 0.45); }
+    .pill.p3 { background: rgba(249, 115, 22, 0.2); color: #fdba74; border: 1px solid rgba(249, 115, 22, 0.45); }
+    .pill.p4 { background: rgba(168, 85, 247, 0.2); color: #d8b4fe; border: 1px solid rgba(168, 85, 247, 0.45); }
+    .nav-tabs {
+      display: flex; gap: 6px; flex-wrap: wrap;
+      background: var(--card); border: 1px solid var(--border);
+      padding: 6px; border-radius: 14px; margin-bottom: 14px;
+    }
+    .nav-tab {
+      border: 1px solid transparent; background: transparent; color: var(--muted);
+      padding: 8px 14px; border-radius: 10px; font-size: 13px; font-weight: 700;
+      cursor: pointer; white-space: nowrap;
+    }
+    .nav-tab:hover { color: var(--text); background: rgba(148, 163, 184, 0.1); }
+    .nav-tab.active {
+      color: #fff; background: rgba(59, 130, 246, 0.24);
+      border-color: rgba(96, 165, 250, 0.45);
+    }
+    .section { display: none; }
+    .section.active { display: block; }
+    .alert-stack { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
     .alert {
-      padding: 10px 14px; border-radius: 12px; font-size: 12.5px; line-height: 1.4;
-      border: 1px solid rgba(245,158,11,.35); background: rgba(245,158,11,.12); color: #fef3c7;
-      display: flex; justify-content: space-between; align-items: center; gap: 10px;
+      padding: 10px 14px; border-radius: 12px; font-size: 12.5px; line-height: 1.45;
+      border: 1px solid rgba(245, 158, 11, 0.35); background: rgba(245, 158, 11, 0.12); color: #fef3c7;
+      display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
     }
-    .alert.err { border-color: rgba(244,63,94,.45); background: rgba(244,63,94,.14); color: #ffe4e6; }
-    .alert.info { border-color: rgba(56,189,248,.35); background: rgba(56,189,248,.12); color: #e0f2fe; }
-    .grid { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 18px; align-items: start; }
-    .left-col { display: flex; flex-direction: column; gap: 16px; }
-    .players-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .alert.err { border-color: rgba(244, 63, 94, 0.45); background: rgba(244, 63, 94, 0.14); color: #ffe4e6; }
+    .alert.info { border-color: rgba(56, 189, 248, 0.35); background: rgba(56, 189, 248, 0.12); color: #e0f2fe; }
+    .alert.ok { border-color: rgba(34, 197, 94, 0.4); background: rgba(34, 197, 94, 0.12); color: #dcfce7; }
     .card {
-      background: rgba(17,24,39,.92); border: 1px solid var(--border); border-radius: 18px; padding: 16px;
-      box-shadow: 0 12px 30px rgba(0,0,0,.28);
+      background: var(--card); border: 1px solid var(--border); border-radius: 16px;
+      padding: 15px; box-shadow: 0 10px 26px rgba(0, 0, 0, 0.26); min-width: 0;
     }
-    .card.p1-live { border-color: rgba(56,189,248,.5); }
-    .card.p2-live { border-color: rgba(251,146,60,.5); }
-    .card.stale { border-color: rgba(245,158,11,.55); }
-    .head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
-    h2, h3 { margin: 0; font-size: 15.5px; }
-    .status-strip { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
-    .meta-tag { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: rgba(148,163,184,.12); color: #cbd5e1; }
-    .meta-tag.warn { background: rgba(245,158,11,.2); color: #fde68a; }
-    .meta-tag.err { background: rgba(244,63,94,.2); color: #fda4af; }
-    .meta-tag.ok { background: rgba(34,197,94,.16); color: #86efac; }
+    .card.p1-live { border-color: rgba(59, 130, 246, 0.65); }
+    .card.p2-live { border-color: rgba(34, 197, 94, 0.65); }
+    .card.p3-live { border-color: rgba(249, 115, 22, 0.65); }
+    .card.p4-live { border-color: rgba(168, 85, 247, 0.65); }
+    .card.stale { border-color: rgba(245, 158, 11, 0.6); }
+    .players-grid {
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px;
+    }
+    @media (max-width: 900px) {
+      .players-grid { grid-template-columns: minmax(0, 1fr); }
+    }
+    .two-col {
+      display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; align-items: start;
+    }
+    @media (max-width: 860px) {
+      .two-col { grid-template-columns: minmax(0, 1fr); }
+    }
+    .summary-strip {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      flex-wrap: wrap; margin-bottom: 12px;
+    }
+    .head {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      margin-bottom: 8px; flex-wrap: wrap;
+    }
+    h2, h3 { margin: 0; font-size: 15px; }
     .btn {
       display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-      padding: 8px 12px; border-radius: 11px; border: 1px solid var(--border);
-      background: rgba(148,163,184,.1); color: var(--text); font-size: 12.5px; font-weight: 600; cursor: pointer;
+      padding: 7px 12px; border-radius: 10px; border: 1px solid var(--border);
+      background: rgba(148, 163, 184, 0.12); color: var(--text);
+      font-size: 12px; font-weight: 600; cursor: pointer;
     }
-    .btn:hover:not(:disabled) { background: rgba(148,163,184,.18); }
+    .btn:hover:not(:disabled) { background: rgba(148, 163, 184, 0.22); }
     .btn:disabled { opacity: 0.45; cursor: not-allowed; }
-    .btn.primary { background: linear-gradient(135deg, #0ea5e9, #6366f1); border-color: transparent; color: #fff; }
-    .btn.danger { color: #fda4af; border-color: rgba(244,63,94,.35); }
-    .btn.sm { padding: 5px 9px; font-size: 11.5px; border-radius: 8px; }
-    select, input[type="range"] { width: 100%; }
-    select {
-      background: var(--in); border: 1px solid var(--border); border-radius: 10px;
-      color: var(--text); padding: 8px 10px; font-size: 13px; outline: none;
+    .btn.primary { background: linear-gradient(135deg, #2563eb, #4f46e5); border-color: transparent; color: #fff; }
+    .btn.success { background: rgba(34, 197, 94, 0.22); border-color: rgba(34, 197, 94, 0.5); color: #dcfce7; }
+    .btn.danger { color: #fda4af; border-color: rgba(244, 63, 94, 0.4); }
+    .btn.sm { padding: 4px 8px; font-size: 11.5px; border-radius: 8px; }
+    select, input[type="text"], textarea {
+      width: 100%; background: var(--in); border: 1px solid var(--border);
+      border-radius: 9px; color: var(--text); padding: 7px 9px; font-size: 12.5px; outline: none;
     }
-    .field { display: flex; flex-direction: column; gap: 5px; margin-top: 10px; }
-    .field label { font-size: 12px; font-weight: 600; color: var(--muted); display: flex; justify-content: space-between; }
-    .toggle {
-      display: flex; align-items: center; justify-content: space-between; padding: 8px 10px;
-      background: var(--in); border: 1px solid var(--border); border-radius: 10px; font-size: 13px; margin-top: 10px; cursor: pointer;
+    textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
+    input[type="range"] { width: 100%; }
+    .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .row-nowrap { display: flex; gap: 8px; align-items: center; }
+    .grow { flex: 1 1 0; min-width: 0; }
+    .meta-strip { display: flex; gap: 5px; flex-wrap: wrap; margin-bottom: 8px; }
+    .meta-tag {
+      font-size: 10.5px; padding: 2px 7px; border-radius: 999px;
+      background: rgba(148, 163, 184, 0.14); color: #cbd5e1; white-space: nowrap;
     }
-    .toggle input { accent-color: var(--p1); width: 16px; height: 16px; }
+    .meta-tag.ok { background: rgba(34, 197, 94, 0.16); color: #86efac; }
+    .meta-tag.warn { background: rgba(245, 158, 11, 0.18); color: #fde68a; }
+    .meta-tag.err { background: rgba(244, 63, 94, 0.18); color: #fda4af; }
     .pad-viz {
-      background: var(--in); border: 1px solid var(--border); border-radius: 14px; padding: 12px;
-      display: grid; grid-template-columns: 74px 1fr 74px; gap: 10px; align-items: center;
+      background: var(--in); border: 1px solid var(--border); border-radius: 12px; padding: 10px;
+      display: grid; grid-template-columns: 60px minmax(0, 1fr) 60px; gap: 8px; align-items: center;
+      margin-bottom: 10px;
     }
     .stick-box {
-      width: 68px; height: 68px; border-radius: 50%; border: 1px solid rgba(148,163,184,.3);
-      background: rgba(15,23,42,.9); position: relative; margin: 0 auto;
+      width: 56px; height: 56px; border-radius: 50%; border: 1px solid rgba(148, 163, 184, 0.3);
+      background: rgba(15, 23, 42, 0.9); position: relative; margin: 0 auto;
     }
     .stick-dot {
-      width: 22px; height: 22px; border-radius: 50%; background: var(--p1);
+      width: 18px; height: 18px; border-radius: 50%;
       position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
-      box-shadow: 0 0 12px rgba(56,189,248,.6);
     }
-    .p2-dot { background: var(--p2); box-shadow: 0 0 12px rgba(251,146,60,.6); }
-    .center-viz { display: flex; flex-direction: column; gap: 8px; align-items: center; }
-    .trig-row { display: flex; gap: 8px; width: 100%; }
-    .trig-track { flex: 1; height: 8px; background: rgba(148,163,184,.16); border-radius: 999px; overflow: hidden; }
-    .trig-fill { height: 100%; width: 0%; background: #38bdf8; }
-    .btns-grid { display: flex; gap: 5px; flex-wrap: wrap; justify-content: center; }
+    .stick-p1 { background: var(--p1); }
+    .stick-p2 { background: var(--p2); }
+    .stick-p3 { background: var(--p3); }
+    .stick-p4 { background: var(--p4); }
+    .center-viz { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+    .trig-row { display: grid; grid-template-columns: 24px 1fr 24px 1fr; gap: 5px; align-items: center; font-size: 10px; color: var(--muted); }
+    .trig-track { height: 8px; background: rgba(148, 163, 184, 0.16); border-radius: 999px; overflow: hidden; }
+    .trig-fill { height: 100%; width: 0%; background: var(--cyan); }
+    .btns-grid { display: flex; gap: 4px; flex-wrap: wrap; justify-content: center; }
     .vbtn {
-      min-width: 26px; height: 24px; padding: 0 6px; border-radius: 7px; font-size: 11px; font-weight: 800;
-      display: grid; place-items: center; background: rgba(148,163,184,.12); color: var(--muted);
-      border: 1px solid var(--border);
+      min-width: 24px; height: 22px; padding: 0 5px; border-radius: 6px; font-size: 10px; font-weight: 800;
+      display: grid; place-items: center; background: rgba(148, 163, 184, 0.1);
+      color: var(--muted); border: 1px solid var(--border);
     }
-    .vbtn.on { background: #38bdf8; color: #050811; border-color: #7dd3fc; }
-    .vbtn.on.p2 { background: #fb923c; border-color: #fdba74; }
-    .click-banner {
-      margin-top: 10px; padding: 9px 12px; border-radius: 11px;
-      background: var(--in); border: 1px solid var(--border);
+    .vbtn.on { color: #050811; border-color: transparent; }
+    .vbtn.on.p1 { background: var(--p1); }
+    .vbtn.on.p2 { background: var(--p2); }
+    .vbtn.on.p3 { background: var(--p3); }
+    .vbtn.on.p4 { background: var(--p4); }
+    .controls-grid {
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 8px;
+    }
+    .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+    .field label { font-size: 11.5px; font-weight: 600; color: var(--muted); display: flex; justify-content: space-between; gap: 6px; }
+    .toggle {
       display: flex; align-items: center; justify-content: space-between; gap: 8px;
-      font-size: 12.5px; font-weight: 700; min-height: 38px;
+      padding: 7px 10px; background: var(--in); border: 1px solid var(--border);
+      border-radius: 9px; font-size: 12px; cursor: pointer;
     }
-    .click-banner.active-p1 { border-color: rgba(56,189,248,.65); background: rgba(56,189,248,.14); color: #e0f2fe; }
-    .click-banner.active-p2 { border-color: rgba(251,146,60,.65); background: rgba(251,146,60,.14); color: #ffedd5; }
-    .click-history { margin-top: 6px; display: flex; gap: 5px; flex-wrap: wrap; min-height: 24px; align-items: center; }
-    .hist-chip { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: rgba(148,163,184,.14); color: #cbd5e1; }
-    .hist-chip.latest { background: rgba(56,189,248,.22); color: #7dd3fc; }
-    .hist-chip.latest.p2 { background: rgba(251,146,60,.22); color: #fdba74; }
-    .dev-list, .pending-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
-    .list-row {
-      display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;
-      background: var(--in); border: 1px solid var(--border); border-radius: 12px; padding: 9px 11px; font-size: 12.5px;
+    .toggle input { width: 15px; height: 15px; flex: none; accent-color: var(--p1); }
+    .seg {
+      display: inline-flex; gap: 4px; background: var(--in); border: 1px solid var(--border);
+      padding: 4px; border-radius: 10px; flex-wrap: wrap;
     }
-    .overlay {
-      position: fixed; inset: 0; background: rgba(3,6,15,.82); backdrop-filter: blur(10px);
-      display: grid; place-items: center; padding: 16px; z-index: 90;
+    .seg button {
+      border: 0; background: transparent; color: var(--muted); padding: 6px 11px;
+      border-radius: 7px; font-size: 12px; font-weight: 700; cursor: pointer;
     }
-    .modal {
-      width: 100%; max-width: 680px; max-height: 90vh; overflow-y: auto;
-      background: #0f172a; border: 1px solid rgba(148,163,184,.28); border-radius: 20px; padding: 20px;
-      box-shadow: 0 24px 64px rgba(0,0,0,.65);
+    .seg button.active { background: rgba(59, 130, 246, 0.25); color: #fff; }
+    .qr-box {
+      width: 240px; height: 240px; max-width: 100%; border-radius: 12px; padding: 10px;
+      background: #fff; display: grid; place-items: center; margin: 10px auto;
     }
-    .km-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin: 14px 0; }
+    .qr-box img { width: 100%; height: 100%; display: block; object-fit: contain; }
+    .code-box {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 30px; font-weight: 900; letter-spacing: 6px; text-align: center;
+      padding: 14px; border-radius: 12px; background: var(--in);
+      border: 1px solid rgba(56, 189, 248, 0.45); color: #7dd3fc; margin: 10px 0;
+    }
+    .list-stack { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+    .list-item {
+      background: var(--in); border: 1px solid var(--border); border-radius: 11px;
+      padding: 9px 11px; display: flex; flex-direction: column; gap: 6px;
+    }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; word-break: break-all; }
+    .pes-banner {
+      background: linear-gradient(135deg, rgba(59, 130, 246, 0.16), rgba(34, 197, 94, 0.14));
+      border: 1px solid rgba(59, 130, 246, 0.45); border-radius: 14px;
+      padding: 14px; margin-bottom: 14px; display: flex; justify-content: space-between;
+      align-items: center; gap: 12px; flex-wrap: wrap;
+    }
+    .profiles-grid {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px;
+    }
+    .profile-card {
+      background: var(--in); border: 1px solid var(--border); border-radius: 13px;
+      padding: 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0;
+    }
+    .profile-card.active { border-color: rgba(34, 197, 94, 0.65); }
+    .table-wrap { width: 100%; overflow-x: auto; margin-top: 10px; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td {
+      text-align: left; padding: 8px 9px; border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.4px; }
+    .km-grid {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px;
+      margin-top: 10px;
+    }
     .km-row {
       display: flex; align-items: center; justify-content: space-between; gap: 6px;
-      background: var(--in); border: 1px solid var(--border); border-radius: 11px; padding: 7px 10px;
+      background: var(--in); border: 1px solid var(--border); border-radius: 9px; padding: 7px 9px;
+      font-size: 12px;
     }
-    .km-lbl { font-size: 12.5px; font-weight: 600; color: #cbd5e1; }
-    .km-actions { display: flex; gap: 4px; align-items: center; }
     .km-key-btn {
-      min-width: 82px; padding: 6px 8px; border-radius: 8px; border: 1px solid rgba(56,189,248,.35);
-      background: rgba(56,189,248,.12); color: #7dd3fc; font-family: ui-monospace, monospace;
-      font-weight: 700; font-size: 12px; cursor: pointer; text-align: center;
+      min-width: 74px; padding: 4px 8px; border-radius: 7px;
+      border: 1px solid rgba(56, 189, 248, 0.4); background: rgba(56, 189, 248, 0.14);
+      color: #e0f2fe; font-weight: 700; font-size: 11.5px; cursor: pointer;
     }
-    .km-key-btn.listening { border-color: #fbbf24; background: rgba(251,191,36,.22); color: #fde68a; }
-    .km-presets { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
-    .seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; background: var(--in); padding: 4px; border-radius: 12px; border: 1px solid var(--border); margin-bottom: 10px; }
-    .seg button { border: 0; background: transparent; color: var(--muted); font-size: 11.5px; font-weight: 700; padding: 7px 4px; border-radius: 8px; cursor: pointer; }
-    .seg button.active { background: rgba(56,189,248,.22); color: #e0f2fe; }
-    .qr-box { background: #fff; border-radius: 14px; padding: 12px; display: grid; place-items: center; min-height: 220px; margin: 10px 0; }
-    .qr-box img { width: 100%; max-width: 215px; height: auto; display: block; }
-    .code-big {
-      font-family: ui-monospace, monospace; font-size: 32px; letter-spacing: 6px; font-weight: 800;
-      text-align: center; padding: 16px 10px; border-radius: 14px; background: var(--in);
-      border: 1px solid rgba(56,189,248,.35); color: #7dd3fc; margin: 10px 0;
+    .km-key-btn.capturing {
+      background: rgba(245, 158, 11, 0.25); border-color: rgba(245, 158, 11, 0.8); color: #fde68a;
     }
-    .url-code {
-      display: block; background: var(--in); border: 1px solid var(--border); border-radius: 10px;
-      padding: 8px 10px; font-size: 11px; color: #7dd3fc; word-break: break-all; text-align: center;
+    .log-box {
+      max-height: 320px; overflow-y: auto; background: var(--in);
+      border: 1px solid var(--border); border-radius: 10px; margin-top: 10px; padding: 8px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px;
     }
-    .muted { color: var(--muted); }
-    .small { font-size: 12.5px; line-height: 1.45; }
-    .hidden { display: none !important; }
-    @media (max-width: 980px) { .grid, .players-grid { grid-template-columns: 1fr; } }
-    @media (max-width: 640px) { .km-grid { grid-template-columns: 1fr; } }
+    .log-line { padding: 4px 6px; border-bottom: 1px solid rgba(148, 163, 184, 0.1); word-break: break-word; }
+    .log-warn { color: #fde68a; }
+    .log-error { color: #fda4af; }
+    .muted { color: var(--muted); font-size: 12px; }
+    a { color: #7dd3fc; }
   </style>
 </head>
 <body>
@@ -178,829 +279,1240 @@
       <div class="brand">
         <div class="logo">DP</div>
         <div>
-          <div class="title">DualPad PC <span class="ver" id="app-version">v1.1.0</span></div>
-          <div class="sub" id="vigem-status">Detecting controller engine...</div>
+          <div class="title-row">
+            <span class="title">DualPad PC</span>
+            <span id="app-version" class="ver">v1.2.0-beta.1</span>
+          </div>
+          <div class="sub">Localhost Admin Hub · 4-Player Xbox 360 / DualShock 4 / Keyboard</div>
         </div>
       </div>
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-        <span id="ws-pill" class="pill amber">Connecting...</span>
-        <span id="vigem-pill" class="pill">Checking...</span>
-        <button id="btn-swap" class="btn primary">Swap P1 &harr; P2</button>
+      <div class="top-badges">
+        <span id="vigem-pill" class="pill amber">Checking driver…</span>
+        <span id="profile-pill" class="pill blue">Profile: default</span>
+        <span id="connected-pill" class="pill">0 / 4 connected</span>
+        <span id="ws-pill" class="pill amber">WS connecting</span>
       </div>
     </header>
 
+    <nav class="nav-tabs" aria-label="Dashboard sections">
+      <button type="button" class="nav-tab active" data-section="dashboard">Dashboard</button>
+      <button type="button" class="nav-tab" data-section="pair">Pair &amp; APK</button>
+      <button type="button" class="nav-tab" data-section="profiles">Game Profiles</button>
+      <button type="button" class="nav-tab" data-section="devices">Windows Devices</button>
+      <button type="button" class="nav-tab" data-section="keyboard">Keyboard Mapping</button>
+      <button type="button" class="nav-tab" data-section="desktop">Desktop &amp; Diagnostics</button>
+    </nav>
+
     <div id="alert-stack" class="alert-stack"></div>
 
-    <main class="grid">
-      <div class="left-col">
-        <section class="players-grid" id="players-wrap"></section>
+    <!-- 1. DASHBOARD -->
+    <section id="sec-dashboard" class="section active" data-section="dashboard">
+      <div class="summary-strip">
+        <div class="muted">Four independent player ports (P1 Blue · P2 Green · P3 Orange · P4 Purple).</div>
+        <div class="row">
+          <button type="button" id="btn-go-pair" class="btn primary">Pair New Phone</button>
+          <button type="button" id="btn-disconnect-all" class="btn danger">Disconnect All</button>
+        </div>
+      </div>
+      <div id="players-grid" class="players-grid"></div>
+    </section>
 
-        <section class="card">
-          <div class="head" style="margin-bottom:4px">
-            <h3>Paired Devices</h3>
-            <span class="muted small" id="paired-count">0 devices</span>
+    <!-- 2. PAIR & APK -->
+    <section id="sec-pair" class="section" data-section="pair">
+      <div class="two-col">
+        <div class="card">
+          <div class="head">
+            <h2>Pair Android Phone</h2>
+            <div id="qr-tab-seg" class="seg">
+              <button type="button" class="active" data-tab="qr">QR Invite</button>
+              <button type="button" data-tab="manual">Manual Code</button>
+              <button type="button" data-tab="apk">Wi-Fi APK</button>
+            </div>
           </div>
-          <div id="paired-list" class="dev-list"></div>
-        </section>
+
+          <div id="tab-qr">
+            <div class="row">
+              <div class="grow">
+                <select id="qr-slot-select" aria-label="Preferred player port">
+                  <option value="0">Auto-Assign (First free port)</option>
+                  <option value="1">Port 1 (Player 1)</option>
+                  <option value="2">Port 2 (Player 2)</option>
+                  <option value="3">Port 3 (Player 3)</option>
+                  <option value="4">Port 4 (Player 4)</option>
+                </select>
+              </div>
+              <button type="button" id="btn-new-qr" class="btn primary">New Single-Use QR</button>
+            </div>
+            <div id="qr-box" class="qr-box"></div>
+            <div id="qr-meta" class="muted"></div>
+          </div>
+
+          <div id="tab-manual" style="display:none">
+            <div class="muted">Generate a temporary 6-digit code, enter it on the phone, then approve the request on the right.</div>
+            <div class="row" style="margin-top:8px">
+              <button type="button" id="btn-new-manual" class="btn primary">Generate 6-Digit Code</button>
+            </div>
+            <div id="manual-code-box" class="code-box" style="display:none"></div>
+            <div id="manual-meta" class="muted"></div>
+          </div>
+
+          <div id="tab-apk" style="display:none">
+            <div class="muted">Time-limited LAN download (10 min). Administrative routes are never exposed on the APK port. Note: Beta APK is development-signed for testing.</div>
+            <div class="row" style="margin-top:8px">
+              <button type="button" id="btn-apk-toggle" class="btn primary">Enable 10-Min APK Share</button>
+            </div>
+            <div id="apk-info" style="display:none;margin-top:10px">
+              <div class="muted">Download URL:</div>
+              <div id="apk-url" class="mono"></div>
+              <div class="muted" style="margin-top:6px">SHA-256:</div>
+              <div id="apk-sha" class="mono"></div>
+              <div id="apk-expiry" class="muted" style="margin-top:6px"></div>
+              <div id="apk-qr-box" class="qr-box"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Pending Approvals</h2>
+          <div id="pending-list" class="list-stack"></div>
+          <h2 style="margin-top:16px">Paired Devices</h2>
+          <div id="paired-list" class="list-stack"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. GAME PROFILES -->
+    <section id="sec-profiles" class="section" data-section="profiles">
+      <div class="pes-banner">
+        <div>
+          <h2 style="margin-bottom:4px">PES Compatibility Mode (Anti-Merge Preset)</h2>
+          <div class="muted">Assigns alternating virtual controllers (P1: Xbox 360 · P2: DualShock 4 · P3: Xbox 360 · P4: DualShock 4) to improve differentiation in supported games. Actual in-game detection varies by title and requires community hardware verification.</div>
+        </div>
+        <button type="button" id="btn-apply-pes" class="btn primary">Activate PES Mode</button>
       </div>
 
-      <aside class="card">
-        <div class="seg" id="qr-tab-seg">
-          <button data-tab="connect" class="active">Pair QR</button>
-          <button data-tab="manual">Manual Code</button>
-          <button data-tab="apk">Install APK</button>
-        </div>
+      <div id="profiles-grid" class="profiles-grid"></div>
 
-        <!-- Pair QR Tab -->
-        <div id="tab-connect">
-          <div class="field" style="margin-top:0;margin-bottom:8px">
-            <label for="sel-qr-slot">Preferred Slot</label>
-            <select id="sel-qr-slot">
-              <option value="0" selected>Auto-Assign (First free slot)</option>
-              <option value="1">Player 1</option>
-              <option value="2">Player 2</option>
-            </select>
+      <div class="two-col" style="margin-top:14px">
+        <div class="card">
+          <h3>Save Current Setup as Custom Profile</h3>
+          <div class="field" style="margin-top:8px">
+            <label for="prof-name">Profile Name</label>
+            <input id="prof-name" type="text" maxlength="64" placeholder="e.g. Weekend Tournament" />
           </div>
-          <p class="muted small" style="margin:0 0 8px">
-            Each QR invite is single-use and expires in 2 minutes. Generate a fresh code for each phone.
-          </p>
-          <button id="btn-new-qr" class="btn primary" style="width:100%">Generate Fresh QR Invite</button>
-          <div id="qr-box" class="qr-box"><span class="muted small">Click to generate invite</span></div>
-          <div id="qr-expiry" class="muted small" style="text-align:center;margin-bottom:6px"></div>
-          <code id="qr-text" class="url-code hidden"></code>
-        </div>
-
-        <!-- Manual Pairing Tab -->
-        <div id="tab-manual" class="hidden">
-          <p class="muted small" style="margin:0 0 8px">
-            Generate a temporary 6-digit code. Enter it in the DualPad Android app, then approve the device below.
-          </p>
-          <button id="btn-new-manual" class="btn primary" style="width:100%">Generate 6-Digit Code</button>
-          <div id="manual-code-box" class="code-big hidden">------</div>
-          <div id="manual-meta" class="muted small" style="text-align:center"></div>
-          <div style="margin-top:14px">
-            <h3 style="font-size:13.5px">Pending Approvals</h3>
-            <div id="pending-list" class="pending-list"></div>
+          <div class="field" style="margin-top:8px">
+            <label for="prof-desc">Description</label>
+            <input id="prof-desc" type="text" maxlength="240" placeholder="Optional note" />
+          </div>
+          <div class="row" style="margin-top:10px">
+            <button type="button" id="btn-prof-save" class="btn success">Save Custom Profile</button>
           </div>
         </div>
 
-        <!-- Install APK Tab -->
-        <div id="tab-apk" class="hidden">
-          <p class="muted small" style="margin:0 0 8px">
-            LAN APK sharing is isolated from the admin dashboard and disabled by default. Enable it temporarily to install DualPad.apk over Wi-Fi.
-          </p>
-          <div style="display:flex;gap:8px;margin-bottom:8px">
-            <button id="btn-apk-toggle" class="btn primary" style="flex:1">Enable 10-min Share</button>
+        <div class="card">
+          <h3>Import Profile JSON</h3>
+          <div class="field" style="margin-top:8px">
+            <label for="prof-import-text">Paste JSON (max 64 KiB)</label>
+            <textarea id="prof-import-text" rows="5" placeholder='{"id":"my-profile","name":"My Profile","players":[...]}'></textarea>
           </div>
-          <div id="apk-status" class="muted small" style="margin-bottom:6px"></div>
-          <div id="apk-qr-box" class="qr-box hidden"></div>
-          <code id="apk-url" class="url-code hidden"></code>
-          <div id="apk-sha-wrap" class="field hidden">
-            <label>SHA-256 Checksum</label>
-            <code id="apk-sha" class="url-code"></code>
+          <div class="row" style="margin-top:10px">
+            <button type="button" id="btn-prof-import" class="btn primary">Import Profile</button>
           </div>
         </div>
-
-        <div id="iface-wrap" class="field hidden" style="margin-top:14px;border-top:1px solid var(--border);padding-top:10px">
-          <label for="sel-iface">LAN Network Adapter</label>
-          <select id="sel-iface"></select>
-        </div>
-      </aside>
-    </main>
-  </div>
-
-  <!-- Keyboard Key Customizer Modal -->
-  <div id="km-modal" class="overlay hidden">
-    <div class="modal">
-      <div class="head" style="margin-bottom:6px">
-        <h2 id="km-title">Customize Keyboard Keys</h2>
-        <button class="btn sm" id="btn-km-close">Close</button>
       </div>
-      <p class="muted small" style="margin:0 0 10px">
-        Click a key box and press any PC key (including <strong>Delete</strong>, arrows, or numpad). Use <strong>Unbind</strong> to clear a button or <strong>Esc</strong> to cancel listening. Saving preserves the current Output Mode.
-      </p>
-      <div id="km-error" class="alert err hidden" style="margin-bottom:10px"></div>
-      <div class="km-presets">
-        <button class="btn sm" data-preset="wasd">WASD (P1)</button>
-        <button class="btn sm" data-preset="arrows">Arrows + Numpad (P2)</button>
-        <button class="btn sm" data-preset="fifa">FIFA / PES</button>
-        <button class="btn sm" data-preset="blur">Blur Racing</button>
+    </section>
+
+    <!-- 4. WINDOWS DEVICES -->
+    <section id="sec-devices" class="section" data-section="devices">
+      <div class="card">
+        <div class="head">
+          <h2>Windows Detected Controllers</h2>
+          <div class="row">
+            <button type="button" id="btn-dev-refresh" class="btn primary">Refresh Devices</button>
+            <button type="button" id="btn-dev-joycpl" class="btn">Open joy.cpl</button>
+          </div>
+        </div>
+        <div class="alert info" style="margin-top:8px">
+          DualPad distinguishes 3 separate layers: (1) Android phone session, (2) ViGEmBus virtual controller allocation, and (3) Windows-detected XInput/HID device. Individual game recognition depends on each game.
+        </div>
+        <div id="dev-status-msg" class="muted" style="margin-top:8px"></div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Name</th><th>Type</th><th>DualPad Port</th><th>Win / XInput</th><th>Origin</th><th>Readiness</th><th>Driver / Error</th>
+              </tr>
+            </thead>
+            <tbody id="dev-table-body"></tbody>
+          </table>
+        </div>
       </div>
-      <div id="km-grid" class="km-grid"></div>
-      <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px">
-        <button class="btn" id="btn-km-cancel">Cancel</button>
-        <button class="btn primary" id="btn-km-save">Save Keyboard Keys</button>
+    </section>
+
+    <!-- 5. KEYBOARD MAPPING -->
+    <section id="sec-keyboard" class="section" data-section="keyboard">
+      <div class="card">
+        <div class="head">
+          <h2>Keyboard Mapping Editor (25 Controls)</h2>
+          <div id="km-player-seg" class="seg">
+            <button type="button" class="active" data-slot="1">P1</button>
+            <button type="button" data-slot="2">P2</button>
+            <button type="button" data-slot="3">P3</button>
+            <button type="button" data-slot="4">P4</button>
+          </div>
+        </div>
+        <div class="muted">Click a binding button then press any key (including Delete, arrows, or numpad keys). Press Escape to cancel capture. Saving preserves the player's current output mode.</div>
+        <div id="km-conflict-banner" class="alert" style="display:none;margin-top:8px"></div>
+        <div class="row" style="margin-top:10px">
+          <button type="button" id="btn-km-preset-p" class="btn sm">Load Player Default</button>
+          <button type="button" id="btn-km-reset" class="btn sm">Reset Draft</button>
+          <button type="button" id="btn-km-save" class="btn primary sm">Save Mapping</button>
+          <span id="km-status" class="muted"></span>
+        </div>
+        <div id="km-grid" class="km-grid"></div>
       </div>
-    </div>
+    </section>
+
+    <!-- 6. DESKTOP & DIAGNOSTICS -->
+    <section id="sec-desktop" class="section" data-section="desktop">
+      <div class="two-col">
+        <div class="card">
+          <h2>Desktop &amp; Network</h2>
+          <div class="field" style="margin-top:10px">
+            <label for="net-select">Active LAN Network Interface</label>
+            <select id="net-select"></select>
+          </div>
+          <label class="toggle" style="margin-top:10px">
+            <span>Start DualPad with Windows (current user)</span>
+            <input id="chk-start-win" type="checkbox" />
+          </label>
+          <label class="toggle" style="margin-top:8px">
+            <span>Start minimized to system tray</span>
+            <input id="chk-start-min" type="checkbox" />
+          </label>
+          <div id="startup-msg" class="muted" style="margin-top:8px"></div>
+          <div class="row" style="margin-top:12px">
+            <button type="button" id="btn-app-shutdown" class="btn danger">Exit DualPad</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>ViGEmBus Setup Assistant</h2>
+          <div id="drv-status-pill" class="pill amber" style="margin-top:8px">Unknown</div>
+          <div id="drv-msg" class="muted" style="margin-top:8px"></div>
+          <div id="drv-maint-note" class="alert" style="margin-top:10px"></div>
+          <div class="muted" style="margin-top:8px">Expected publisher: <span id="drv-pub" class="mono"></span></div>
+          <div class="muted" style="margin-top:4px">Expected SHA-256: <span id="drv-sha" class="mono"></span></div>
+          <div class="muted" style="margin-top:4px">Official release: <a id="drv-link" href="#" target="_blank" rel="noopener noreferrer">Nefarius ViGEmBus</a></div>
+          <label class="toggle" style="margin-top:10px">
+            <span>I consent to download, verify SHA-256 &amp; Authenticode signature, and launch the ViGEmBus installer.</span>
+            <input id="chk-drv-consent" type="checkbox" />
+          </label>
+          <div class="row" style="margin-top:10px">
+            <button type="button" id="btn-drv-install" class="btn primary" disabled>Install ViGEmBus</button>
+            <button type="button" id="btn-drv-retry" class="btn">Retry Detection</button>
+            <button type="button" id="btn-drv-dismiss" class="btn">Do Not Ask Again</button>
+          </div>
+          <div id="drv-action-msg" class="muted" style="margin-top:6px"></div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:14px">
+        <div class="head">
+          <h2>Sanitized Diagnostics Log</h2>
+          <div class="row">
+            <button type="button" id="btn-diag-refresh" class="btn sm primary">Refresh</button>
+            <button type="button" id="btn-diag-clear" class="btn sm danger">Clear</button>
+            <button type="button" id="btn-diag-export" class="btn sm">Export JSON</button>
+          </div>
+        </div>
+        <div class="muted">Secrets (6-digit codes, pairing tokens, 32/64-char hex keys) are redacted automatically before recording or exporting.</div>
+        <div id="diag-log-box" class="log-box"></div>
+      </div>
+    </section>
   </div>
 
   <script>
-    const $ = (id) => document.getElementById(id);
-    const ADMIN_TOKEN = document.querySelector('meta[name="dualpad-token"]')?.content || '';
+  (function () {
+    'use strict';
 
-    let info = null;
-    let currentTab = 'connect';
-    let playersData = [];
-    let vigemAvailable = false;
-    let toastError = null;
-    let qrExpiresAt = 0;
-    let manualExpiresAt = 0;
-    let activeQrUri = '';
-    const draggingDz = { 1: false, 2: false };
-    const prevPressed = { 1: new Set(), 2: new Set() };
-    const clickHistory = { 1: [], 2: [] };
-    const historySig = { 1: '', 2: '' };
-
-    const PS_LABELS = { a: '×', b: '○', x: '□', y: '△', l1: 'L1', r1: 'R1', l2: 'L2', r2: 'R2', l3: 'L3', r3: 'R3', st: 'OPT', bk: 'SHR', gd: 'HOME' };
-    const XB_LABELS = { a: 'A', b: 'B', x: 'X', y: 'Y', l1: 'LB', r1: 'RB', l2: 'LT', r2: 'RT', l3: 'LS', r3: 'RS', st: 'START', bk: 'BACK', gd: 'XBOX' };
-
-    const KM_FIELDS = [
-      ['up', 'Up / Stick ↑'], ['down', 'Down / Stick ↓'],
-      ['left', 'Left / Stick ←'], ['right', 'Right / Stick →'],
-      ['a', '× / A'], ['b', '○ / B'],
-      ['x', '□ / X'], ['y', '△ / Y'],
-      ['l1', 'L1 / LB'], ['r1', 'R1 / RB'],
-      ['l2', 'L2 / LT'], ['r2', 'R2 / RT'],
-      ['l3', 'L3 / LS'], ['r3', 'R3 / RS'],
-      ['start', 'OPT / START'], ['back', 'SHR / BACK']
+    const CSRF = (document.querySelector('meta[name="dualpad-token"]') || {}).content || '';
+    const SLOT_NAMES = ['', 'P1', 'P2', 'P3', 'P4'];
+    const SLOT_COLORS = ['', 'p1', 'p2', 'p3', 'p4'];
+    const VBTN_DEFS = [
+      [0x1000, 'A'], [0x2000, 'B'], [0x4000, 'X'], [0x8000, 'Y'],
+      [0x0100, 'L1'], [0x0200, 'R1'], [0x0040, 'L3'], [0x0080, 'R3'],
+      [0x0001, 'U'], [0x0002, 'D'], [0x0004, 'L'], [0x0008, 'R'],
+      [0x0020, 'BK'], [0x0010, 'ST'], [0x0400, 'HM']
     ];
-
-    const KM_PRESETS = {
-      wasd: { up:'W', down:'S', left:'A', right:'D', a:'Space', b:'K', x:'J', y:'I', l1:'Q', r1:'E', l2:'LShift', r2:'L', l3:'Z', r3:'X', start:'Enter', back:'Tab' },
-      arrows: { up:'Up', down:'Down', left:'Left', right:'Right', a:'Numpad1', b:'Numpad2', x:'Numpad4', y:'Numpad5', l1:'Numpad7', r1:'Numpad9', l2:'Numpad0', r2:'Numpad3', l3:'Numpad6', r3:'Numpad8', start:'NumpadEnter', back:'Backspace' },
-      fifa: { up:'Up', down:'Down', left:'Left', right:'Right', a:'S', b:'D', x:'A', y:'W', l1:'Q', r1:'E', l2:'C', r2:'LShift', l3:'Z', r3:'X', start:'Esc', back:'Tab' },
-      blur: { up:'W', down:'S', left:'A', right:'D', a:'Space', b:'LShift', x:'LCtrl', y:'E', l1:'Q', r1:'R', l2:'S', r2:'W', l3:'F', r3:'C', start:'Esc', back:'Tab' }
+    const KM_FIELDS = [
+      ['up', 'Left Stick / Move Up'], ['down', 'Left Stick / Move Down'],
+      ['left', 'Left Stick / Move Left'], ['right', 'Left Stick / Move Right'],
+      ['dpadUp', 'D-Pad Up'], ['dpadDown', 'D-Pad Down'],
+      ['dpadLeft', 'D-Pad Left'], ['dpadRight', 'D-Pad Right'],
+      ['rsUp', 'Right Stick Up'], ['rsDown', 'Right Stick Down'],
+      ['rsLeft', 'Right Stick Left'], ['rsRight', 'Right Stick Right'],
+      ['a', 'A / Cross'], ['b', 'B / Circle'], ['x', 'X / Square'], ['y', 'Y / Triangle'],
+      ['l1', 'L1 / LB'], ['r1', 'R1 / RB'], ['l2', 'L2 / LT'], ['r2', 'R2 / RT'],
+      ['l3', 'L3 / LS'], ['r3', 'R3 / RS'], ['start', 'Start / Options'],
+      ['back', 'Back / Share'], ['guide', 'Guide / PS']
+    ];
+    const PRESET_MAPS = {
+      1: { up:'W',down:'S',left:'A',right:'D',dpadUp:'',dpadDown:'',dpadLeft:'',dpadRight:'',rsUp:'I',rsDown:'K',rsLeft:'J',rsRight:'L',a:'Space',b:'F',x:'G',y:'R',l1:'Q',r1:'E',l2:'LShift',r2:'C',l3:'Z',r3:'X',start:'Enter',back:'Tab',guide:'Unbound' },
+      2: { up:'ArrowUp',down:'ArrowDown',left:'ArrowLeft',right:'ArrowRight',dpadUp:'',dpadDown:'',dpadLeft:'',dpadRight:'',rsUp:'Numpad8',rsDown:'Numpad2',rsLeft:'Numpad4',rsRight:'Numpad6',a:'Numpad1',b:'Numpad3',x:'Numpad5',y:'Numpad0',l1:'Numpad7',r1:'Numpad9',l2:'NumpadSubtract',r2:'NumpadAdd',l3:'NumpadDecimal',r3:'NumpadDivide',start:'NumpadEnter',back:'Backspace',guide:'Unbound' },
+      3: { up:'T',down:'G',left:'F',right:'H',dpadUp:'',dpadDown:'',dpadLeft:'',dpadRight:'',rsUp:'Y',rsDown:'U',rsLeft:'J',rsRight:'K',a:'V',b:'B',x:'N',y:'M',l1:'R',r1:'I',l2:'4',r2:'5',l3:'6',r3:'7',start:'8',back:'9',guide:'Unbound' },
+      4: { up:'O',down:'L',left:'K',right:'Semicolon',dpadUp:'',dpadDown:'',dpadLeft:'',dpadRight:'',rsUp:'Home',rsDown:'End',rsLeft:'Delete',rsRight:'PageDown',a:'Comma',b:'Period',x:'Slash',y:'P',l1:'BracketLeft',r1:'BracketRight',l2:'Minus',r2:'Equal',l3:'PageUp',r3:'Insert',start:'0',back:'Quote',guide:'Unbound' }
     };
 
-    function el(tag, props, text) {
+    let state = null;
+    let activeSection = 'dashboard';
+    let kmSlot = 1;
+    let kmDraft = null;
+    let capturingField = null;
+    const draggingDz = new Set();
+    let flashAlert = null;
+    let ws = null;
+    let qrTab = 'qr';
+    let manualTimer = null;
+    let manualExpiresAt = 0;
+    let apkExpiresAt = 0;
+
+    function el(tag, attrs, children) {
       const node = document.createElement(tag);
-      if (props) {
-        for (const [k, v] of Object.entries(props)) {
-          if (k === 'className') node.className = v;
-          else if (k === 'style') node.setAttribute('style', v);
-          else if (k.startsWith('on')) node.addEventListener(k.slice(2).toLowerCase(), v);
-          else node.setAttribute(k, String(v));
+      if (attrs) {
+        for (const [k, v] of Object.entries(attrs)) {
+          if (k === 'text') node.textContent = v;
+          else if (k === 'class') node.className = v;
+          else if (k === 'disabled') node.disabled = !!v;
+          else if (k === 'checked') node.checked = !!v;
+          else if (k === 'value') node.value = v;
+          else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2).toLowerCase(), v);
+          else if (v !== null && v !== undefined) node.setAttribute(k, String(v));
         }
       }
-      if (text !== undefined && text !== null) node.textContent = String(text);
+      if (children) {
+        for (const ch of Array.isArray(children) ? children : [children]) {
+          if (ch !== null && ch !== undefined) node.appendChild(typeof ch === 'string' ? document.createTextNode(ch) : ch);
+        }
+      }
       return node;
+    }
+
+    function clearEl(node) {
+      while (node.firstChild) node.removeChild(node.firstChild);
+    }
+
+    function showFlash(kind, msg) {
+      flashAlert = { kind, msg };
+      renderAlerts();
+    }
+
+    async function apiGet(url) {
+      const res = await fetch(url, { cache: 'no-store' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+      return data;
     }
 
     async function apiPost(url, body) {
       const res = await fetch(url, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-DualPad-Token': ADMIN_TOKEN
-        },
-        body: body !== undefined ? JSON.stringify(body) : '{}'
+        headers: { 'Content-Type': 'application/json', 'X-DualPad-Token': CSRF },
+        body: JSON.stringify(body === undefined ? {} : body)
       });
-      let data = null;
-      const ct = res.headers.get('content-type') || '';
-      if (ct.includes('application/json')) {
-        data = await res.json();
-      }
-      if (!res.ok) {
-        const msg = (data && data.error) ? data.error : `Request failed (HTTP ${res.status})`;
-        setToastError(msg);
-        throw new Error(msg);
-      }
-      setToastError(null);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
       return data;
     }
 
-    function setToastError(msg) {
-      toastError = msg;
-      if (latestPayload) renderAlerts(latestPayload);
-      else renderAlerts({});
-    }
-
-    async function loadQrInto(container, text, size) {
-      container.replaceChildren();
-      const res = await fetch(`/api/qr?text=${encodeURIComponent(text)}&size=${size}`);
-      const ct = res.headers.get('content-type') || '';
-      if (!res.ok || !ct.startsWith('image/svg+xml')) {
-        container.appendChild(el('span', { className: 'muted small' }, 'QR unavailable'));
-        return false;
+    async function loadQrImageInto(container, text, size) {
+      clearEl(container);
+      container.appendChild(el('span', { class: 'muted', text: 'Loading QR…' }));
+      try {
+        const res = await fetch('/api/qr?text=' + encodeURIComponent(text) + '&size=' + (size || 220), { cache: 'no-store' });
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        if (!res.ok || !ct.startsWith('image/svg+xml')) {
+          throw new Error('Invalid QR image response');
+        }
+        const svgText = await res.text();
+        clearEl(container);
+        container.appendChild(el('img', {
+          alt: 'QR code',
+          src: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgText)
+        }));
+      } catch (e) {
+        clearEl(container);
+        container.appendChild(el('span', { class: 'muted', text: 'QR error: ' + e.message }));
       }
-      const svgText = await res.text();
-      const img = el('img', {
-        alt: 'DualPad QR Code',
-        src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgText)}`
-      });
-      container.appendChild(img);
-      return true;
     }
 
-    function getActiveInputs(r, style) {
-      const L = style === 'xbox' ? XB_LABELS : PS_LABELS;
-      const list = [];
-      const b = r.buttons;
-      if (b & 1) list.push('D-Up');
-      if (b & 2) list.push('D-Down');
-      if (b & 4) list.push('D-Left');
-      if (b & 8) list.push('D-Right');
-      if (b & 4096) list.push(L.a);
-      if (b & 8192) list.push(L.b);
-      if (b & 16384) list.push(L.x);
-      if (b & 32768) list.push(L.y);
-      if (b & 256) list.push(L.l1);
-      if (b & 512) list.push(L.r1);
-      if (b & 64) list.push(L.l3);
-      if (b & 128) list.push(L.r3);
-      if (b & 16) list.push(L.st);
-      if (b & 32) list.push(L.bk);
-      if (b & 1024) list.push(L.gd);
-      if (r.leftTrigger > 40) list.push(`${L.l2} (${Math.round(r.leftTrigger / 2.55)}%)`);
-      if (r.rightTrigger > 40) list.push(`${L.r2} (${Math.round(r.rightTrigger / 2.55)}%)`);
-      if (Math.abs(r.thumbLx) > 6000 || Math.abs(r.thumbLy) > 6000) list.push('L-Stick');
-      if (Math.abs(r.thumbRx) > 6000 || Math.abs(r.thumbRy) > 6000) list.push('R-Stick');
-      return list;
+    function switchSection(name) {
+      const valid = ['dashboard', 'pair', 'profiles', 'devices', 'keyboard', 'desktop'];
+      if (!valid.includes(name)) name = 'dashboard';
+      activeSection = name;
+      if (location.hash !== '#' + name) history.replaceState(null, '', '#' + name);
+      document.querySelectorAll('.nav-tab').forEach(b => b.classList.toggle('active', b.dataset.section === name));
+      document.querySelectorAll('.section').forEach(s => s.classList.toggle('active', s.dataset.section === name));
+      if (name === 'pair' && qrTab === 'qr' && !document.querySelector('#qr-box img')) {
+        requestNewQr();
+      } else if (name === 'devices') {
+        refreshWindowsDevices(false);
+      } else if (name === 'keyboard') {
+        initKmDraftFor(kmSlot);
+      } else if (name === 'desktop') {
+        refreshDiagnostics();
+      }
     }
 
     function buildPlayerCard(slot) {
-      const card = el('div', { className: 'card', id: `p-card-${slot}` });
-      const head = el('div', { className: 'head' });
-      head.appendChild(el('h2', null, `Player ${slot}`));
-      head.appendChild(el('span', { className: `pill p${slot}`, id: `p-badge-${slot}` }, 'Waiting for device'));
-      card.appendChild(head);
-
-      const strip = el('div', { className: 'status-strip', id: `p-strip-${slot}` });
-      card.appendChild(strip);
-
-      const viz = el('div', { className: 'pad-viz' });
-      const lsBox = el('div', { className: 'stick-box', title: 'Left Stick' });
-      lsBox.appendChild(el('div', { className: `stick-dot${slot === 2 ? ' p2-dot' : ''}`, id: `p-ls-${slot}` }));
-      viz.appendChild(lsBox);
-
-      const center = el('div', { className: 'center-viz' });
-      const trigRow = el('div', { className: 'trig-row' });
-      const ltTrack = el('div', { className: 'trig-track', title: 'L2 / LT' });
-      ltTrack.appendChild(el('div', { className: 'trig-fill', id: `p-lt-${slot}` }));
-      const rtTrack = el('div', { className: 'trig-track', title: 'R2 / RT' });
-      rtTrack.appendChild(el('div', { className: 'trig-fill', id: `p-rt-${slot}` }));
-      trigRow.append(ltTrack, rtTrack);
-      center.appendChild(trigRow);
-
-      const btnGrid = el('div', { className: 'btns-grid', id: `p-btns-${slot}` });
-      const btnDefs = [
-        [1, null, '↑'], [2, null, '↓'], [4, null, '←'], [8, null, '→'],
-        [4096, 'a', '×'], [8192, 'b', '○'], [16384, 'x', '□'], [32768, 'y', '△'],
-        [256, 'l1', 'L1'], [512, 'r1', 'R1'], [64, 'l3', 'L3'], [128, 'r3', 'R3'],
-        [16, 'st', 'OPT'], [32, 'bk', 'SHR'], [1024, 'gd', 'HOME']
-      ];
-      for (const [bit, lblKey, txt] of btnDefs) {
-        const props = { className: 'vbtn', 'data-bit': bit };
-        if (lblKey) props['data-lbl'] = lblKey;
-        btnGrid.appendChild(el('span', props, txt));
+      const cName = SLOT_COLORS[slot];
+      const swapOpts = [];
+      for (let t = 1; t <= 4; t++) {
+        if (t !== slot) swapOpts.push(el('option', { value: String(t), text: 'Swap/Move ↔ P' + t }));
       }
-      center.appendChild(btnGrid);
-      viz.appendChild(center);
+      const modeSel = el('select', {
+        id: 'p-mode-' + slot,
+        'aria-label': 'Player ' + slot + ' output mode',
+        onChange: async (e) => {
+          try { await apiPost('/api/players/' + slot, { outputMode: e.target.value }); }
+          catch (err) { showFlash('err', 'P' + slot + ' mode failed: ' + err.message); }
+        }
+      }, [
+        el('option', { id: 'p-mode-xbox-' + slot, value: 'xbox', text: 'Xbox 360 (XInput)' }),
+        el('option', { id: 'p-mode-ds4-' + slot, value: 'ds4', text: 'DualShock 4 (HID)' }),
+        el('option', { value: 'keyboard', text: 'Keyboard Emulation' }),
+        el('option', { value: 'disabled', text: 'Disabled' })
+      ]);
 
-      const rsBox = el('div', { className: 'stick-box', title: 'Right Stick' });
-      rsBox.appendChild(el('div', { className: `stick-dot${slot === 2 ? ' p2-dot' : ''}`, id: `p-rs-${slot}` }));
-      viz.appendChild(rsBox);
-      card.appendChild(viz);
+      const styleSel = el('select', {
+        id: 'p-style-' + slot,
+        'aria-label': 'Player ' + slot + ' button style',
+        onChange: async (e) => {
+          try { await apiPost('/api/players/' + slot, { style: e.target.value }); }
+          catch (err) { showFlash('err', 'P' + slot + ' style failed: ' + err.message); }
+        }
+      }, [
+        el('option', { value: 'ps', text: 'PlayStation labels' }),
+        el('option', { value: 'xbox', text: 'Xbox labels' })
+      ]);
 
-      const banner = el('div', { className: 'click-banner', id: `p-banner-${slot}` });
-      banner.appendChild(el('span', { className: 'muted', id: `p-pressed-${slot}` }, 'Waiting for device...'));
-      banner.appendChild(el('span', { className: 'small muted', id: `p-last-${slot}` }, ''));
-      card.appendChild(banner);
-      card.appendChild(el('div', { className: 'click-history', id: `p-hist-${slot}` }));
-
-      const modeField = el('div', { className: 'field' });
-      modeField.appendChild(el('label', { for: `p-mode-${slot}` }, 'Output Mode'));
-      const modeSel = el('select', { id: `p-mode-${slot}` });
-      modeSel.appendChild(el('option', { value: 'xbox', id: `p-mode-xbox-${slot}` }, 'Xbox 360 Controller (ViGEmBus)'));
-      modeSel.appendChild(el('option', { value: 'keyboard' }, slot === 1 ? 'Keyboard Emulation (WASD + J/K/L/I)' : 'Keyboard Emulation (Arrows + Numpad)'));
-      modeSel.addEventListener('change', () => updatePlayer(slot, { outputMode: modeSel.value }));
-      modeField.appendChild(modeSel);
-      card.appendChild(modeField);
-
-      const styleField = el('div', { className: 'field' });
-      styleField.appendChild(el('label', { for: `p-style-${slot}` }, 'Phone Button Style'));
-      const styleSel = el('select', { id: `p-style-${slot}` });
-      styleSel.appendChild(el('option', { value: 'ps' }, 'PlayStation (△ ○ × □)'));
-      styleSel.appendChild(el('option', { value: 'xbox' }, 'Xbox (Y B A X)'));
-      styleSel.addEventListener('change', () => updatePlayer(slot, { style: styleSel.value }));
-      styleField.appendChild(styleSel);
-      card.appendChild(styleField);
-
-      const dzField = el('div', { className: 'field' });
-      const dzLabel = el('label', { for: `p-dz-${slot}` });
-      dzLabel.appendChild(el('span', null, 'Stick Deadzone (Radial)'));
-      dzLabel.appendChild(el('span', { id: `p-dz-val-${slot}` }, '12%'));
-      const dzSlider = el('input', { id: `p-dz-${slot}`, type: 'range', min: '0', max: '45', value: '12' });
-      dzSlider.addEventListener('pointerdown', () => { draggingDz[slot] = true; });
-      dzSlider.addEventListener('pointerup', () => { draggingDz[slot] = false; });
-      dzSlider.addEventListener('pointercancel', () => { draggingDz[slot] = false; });
-      dzSlider.addEventListener('input', () => {
-        draggingDz[slot] = true;
-        $(`p-dz-val-${slot}`).textContent = `${dzSlider.value}%`;
+      const swapSel = el('select', { id: 'p-swap-target-' + slot, 'aria-label': 'Swap target for P' + slot }, swapOpts);
+      const swapBtn = el('button', {
+        type: 'button', class: 'btn sm', text: 'Go',
+        onClick: async () => {
+          try {
+            await apiPost('/api/swap', { from: slot, to: Number(swapSel.value) });
+            showFlash('ok', 'Swapped/moved P' + slot + ' ↔ P' + swapSel.value);
+          } catch (err) { showFlash('err', err.message); }
+        }
       });
-      dzSlider.addEventListener('change', () => {
-        draggingDz[slot] = false;
-        updatePlayer(slot, { deadzone: Number(dzSlider.value) / 100 });
-      });
-      dzField.append(dzLabel, dzSlider);
-      card.appendChild(dzField);
 
-      const rumbleLabel = el('label', { className: 'toggle' });
-      rumbleLabel.appendChild(el('span', null, 'Game Rumble Vibration'));
-      const rumbleChk = el('input', { id: `p-rumble-${slot}`, type: 'checkbox' });
-      rumbleChk.addEventListener('change', () => updatePlayer(slot, { rumbleEnabled: rumbleChk.checked }));
-      rumbleLabel.appendChild(rumbleChk);
-      card.appendChild(rumbleLabel);
-
-      const btnRow = el('div', { style: 'display:flex;gap:8px;margin-top:12px;flex-wrap:wrap' });
-      btnRow.appendChild(el('button', { className: 'btn', style: 'flex:1', onClick: () => openKeyMapper(slot) }, 'Customize Keys'));
-      btnRow.appendChild(el('button', { className: 'btn', style: 'flex:1', onClick: () => testRumble(slot) }, 'Test Vibration'));
-      btnRow.appendChild(el('button', { className: 'btn danger', onClick: () => disconnectPlayer(slot) }, 'Disconnect'));
-      card.appendChild(btnRow);
-      return card;
-    }
-
-    $('players-wrap').append(buildPlayerCard(1), buildPlayerCard(2));
-
-    let latestPayload = null;
-
-    function renderAlerts(payload) {
-      const stack = $('alert-stack');
-      stack.replaceChildren();
-      const add = (cls, msg, dismissible) => {
-        const box = el('div', { className: `alert ${cls}` });
-        box.appendChild(el('span', null, msg));
-        if (dismissible) {
-          box.appendChild(el('button', { className: 'btn sm', onClick: () => setToastError(null) }, 'Dismiss'));
-        }
-        stack.appendChild(box);
-      };
-      if (toastError) add('err', toastError, true);
-      if (payload.driverError) add('err', `Driver error: ${payload.driverError}`, false);
-      if (payload.settingsSaveError) add('err', `Settings save failed: ${payload.settingsSaveError}`, false);
-      if (payload.legacyClientWarning) add('', payload.legacyClientWarning, false);
-      if (payload.systemNotice) add('info', payload.systemNotice, false);
-    }
-
-    function friendlyConnectionState(p) {
-      if (!p.connected) {
-        if (p.connectionState === 'paused') return ['Paused', 'pill amber'];
-        if (p.connectionState === 'disconnected') return ['Disconnected', 'pill'];
-        return ['Waiting for device', `pill p${p.slot}`];
-      }
-      if (p.inputStale) return [`Input stale · ${p.deviceName || p.addr}`, 'pill amber'];
-      return [`● ${p.deviceName || p.addr} · ${p.packetsPerSec} Hz`, 'pill green'];
-    }
-
-    function applyState(payload) {
-      latestPayload = payload;
-      if (payload.version) $('app-version').textContent = `v${payload.version}`;
-      vigemAvailable = !!payload.vigemAvailable;
-      $('vigem-status').textContent = payload.vigemStatus || '';
-      const vp = $('vigem-pill');
-      if (payload.driverError) {
-        vp.textContent = 'Driver Error';
-        vp.className = 'pill red';
-      } else if (vigemAvailable) {
-        vp.textContent = 'ViGEmBus Ready';
-        vp.className = 'pill green';
-      } else {
-        vp.textContent = 'Keyboard Only';
-        vp.className = 'pill amber';
-      }
-
-      renderAlerts(payload);
-
-      playersData = payload.players || [];
-      for (const p of playersData) {
-        const s = p.slot;
-        const card = $(`p-card-${s}`);
-        card.className = `card${p.connected ? (p.inputStale ? ' stale' : (s === 1 ? ' p1-live' : ' p2-live')) : ''}`;
-
-        const badge = $(`p-badge-${s}`);
-        const [bText, bClass] = friendlyConnectionState(p);
-        badge.textContent = bText;
-        badge.className = bClass;
-
-        const strip = $(`p-strip-${s}`);
-        strip.replaceChildren();
-        strip.appendChild(el('span', { className: 'meta-tag' }, p.settings.outputMode === 'xbox' ? 'Mode: Xbox 360' : 'Mode: Keyboard'));
-        if (p.settings.outputMode === 'xbox') {
-          const cs = p.controllerState || 'unplugged';
-          if (cs === 'ready') strip.appendChild(el('span', { className: 'meta-tag ok' }, 'Pad Ready'));
-          else if (cs === 'initializing') strip.appendChild(el('span', { className: 'meta-tag warn' }, 'Pad Initializing'));
-          else if (cs.startsWith('error:')) strip.appendChild(el('span', { className: 'meta-tag err' }, cs.slice(6)));
-          else strip.appendChild(el('span', { className: 'meta-tag' }, 'Pad Unplugged'));
-        }
-        strip.appendChild(el('span', { className: 'meta-tag' }, `Style: ${p.settings.style === 'xbox' ? 'Xbox' : 'PS'}`));
-        if (p.rumbleActive) strip.appendChild(el('span', { className: 'meta-tag ok' }, 'Rumble ON'));
-        if (p.dupPackets > 0 || p.oooPackets > 0) {
-          strip.appendChild(el('span', { className: 'meta-tag' }, `dup:${p.dupPackets} ooo:${p.oooPackets}`));
-        }
-        if (p.lastError) strip.appendChild(el('span', { className: 'meta-tag err' }, p.lastError));
-
-        const xboxOpt = $(`p-mode-xbox-${s}`);
-        xboxOpt.disabled = !vigemAvailable;
-        xboxOpt.textContent = vigemAvailable
-          ? 'Xbox 360 Controller (ViGEmBus)'
-          : 'Xbox 360 Controller (ViGEmBus unavailable)';
-
-        const modeSel = $(`p-mode-${s}`);
-        if (document.activeElement !== modeSel) modeSel.value = p.settings.outputMode;
-        const styleSel = $(`p-style-${s}`);
-        if (document.activeElement !== styleSel) styleSel.value = p.settings.style;
-
-        if (!draggingDz[s]) {
-          const pct = Math.round((p.settings.deadzone ?? 0.12) * 100);
-          $(`p-dz-${s}`).value = String(pct);
-          $(`p-dz-val-${s}`).textContent = `${pct}%`;
-        }
-        $(`p-rumble-${s}`).checked = !!p.settings.rumbleEnabled;
-
-        const r = p.report;
-        const lx = (r.thumbLx / 32767) * 20;
-        const ly = -(r.thumbLy / 32767) * 20;
-        const rx = (r.thumbRx / 32767) * 20;
-        const ry = -(r.thumbRy / 32767) * 20;
-        $(`p-ls-${s}`).style.transform = `translate(calc(-50% + ${lx}px), calc(-50% + ${ly}px))`;
-        $(`p-rs-${s}`).style.transform = `translate(calc(-50% + ${rx}px), calc(-50% + ${ry}px))`;
-        $(`p-lt-${s}`).style.width = `${Math.round((r.leftTrigger / 255) * 100)}%`;
-        $(`p-rt-${s}`).style.width = `${Math.round((r.rightTrigger / 255) * 100)}%`;
-
-        const labels = p.settings.style === 'xbox' ? XB_LABELS : PS_LABELS;
-        $(`p-btns-${s}`).querySelectorAll('.vbtn').forEach(node => {
-          const bit = Number(node.dataset.bit);
-          const on = (r.buttons & bit) !== 0;
-          node.classList.toggle('on', on);
-          node.classList.toggle('p2', s === 2);
-          if (node.dataset.lbl) node.textContent = labels[node.dataset.lbl];
+      function makeSlider(id, label, min, max, unit, onCommit, formatFn) {
+        const valSpan = el('span', { id: id + '-val', text: formatFn(min) });
+        const input = el('input', {
+          id, type: 'range', min: String(min), max: String(max), value: String(min),
+          onPointerdown: () => draggingDz.add(id),
+          onPointerup: () => draggingDz.delete(id),
+          onBlur: () => draggingDz.delete(id),
+          onInput: () => { valSpan.textContent = formatFn(Number(input.value)); },
+          onChange: async () => {
+            draggingDz.delete(id);
+            try { await onCommit(Number(input.value)); }
+            catch (err) { showFlash('err', 'P' + slot + ' ' + label + ' failed: ' + err.message); }
+          }
         });
+        return el('div', { class: 'field' }, [el('label', { for: id }, [label, valSpan]), input]);
+      }
 
-        const active = getActiveInputs(r, p.settings.style);
-        const nowSet = new Set(active.map(x => x.split(' ')[0]));
-        let histChanged = false;
-        for (const name of nowSet) {
-          if (!prevPressed[s].has(name) && name !== 'L-Stick' && name !== 'R-Stick') {
-            clickHistory[s].unshift(name);
-            if (clickHistory[s].length > 8) clickHistory[s].pop();
-            histChanged = true;
+      // Deadzone sliders use min: '0', max: '45' matching server MAX_DEADZONE=0.45
+      const lDz = makeSlider('p-dz-' + slot, 'Left Deadzone', 0, 45, '%',
+        v => apiPost('/api/players/' + slot, { deadzone: v / 100 }), v => v + '%');
+      const rDz = makeSlider('p-rdz-' + slot, 'Right Deadzone', 0, 45, '%',
+        v => apiPost('/api/players/' + slot, { rightDeadzone: v / 100 }), v => v + '%');
+      const trigThr = makeSlider('p-tthr-' + slot, 'Trigger Threshold', 10, 240, '',
+        v => apiPost('/api/players/' + slot, { triggerThreshold: Math.round(v) }), v => String(v));
+      const rInt = makeSlider('p-rint-' + slot, 'Rumble Intensity', 0, 100, '%',
+        v => apiPost('/api/players/' + slot, { rumbleIntensity: v / 100 }), v => v + '%');
+
+      const rumbleChk = el('input', {
+        id: 'p-rumble-' + slot, type: 'checkbox',
+        onChange: async (e) => {
+          try { await apiPost('/api/players/' + slot, { rumbleEnabled: e.target.checked }); }
+          catch (err) { showFlash('err', err.message); }
+        }
+      });
+
+      const vbtns = el('div', { id: 'p-btns-' + slot, class: 'btns-grid' },
+        VBTN_DEFS.map(([bit, txt]) => el('span', { class: 'vbtn', 'data-bit': String(bit), text: txt })));
+
+      return el('article', { id: 'p-card-' + slot, class: 'card' }, [
+        el('div', { class: 'head' }, [
+          el('div', { class: 'row' }, [
+            el('span', { class: 'pill ' + cName, text: 'PORT ' + slot }),
+            el('h2', { id: 'p-dev-' + slot, text: 'Waiting for phone' })
+          ]),
+          el('span', { id: 'p-conn-' + slot, class: 'pill', text: 'Waiting' })
+        ]),
+        el('div', { id: 'p-meta-' + slot, class: 'meta-strip' }),
+        el('div', { id: 'p-err-' + slot, class: 'alert err', style: 'display:none;margin-bottom:8px;padding:6px 10px' }),
+        el('div', { class: 'pad-viz' }, [
+          el('div', { class: 'stick-box' }, el('div', { id: 'p-ls-' + slot, class: 'stick-dot stick-' + cName })),
+          el('div', { class: 'center-viz' }, [
+            el('div', { class: 'trig-row' }, [
+              el('span', { text: 'L2' }),
+              el('div', { class: 'trig-track' }, el('div', { id: 'p-lt-' + slot, class: 'trig-fill' })),
+              el('span', { text: 'R2' }),
+              el('div', { class: 'trig-track' }, el('div', { id: 'p-rt-' + slot, class: 'trig-fill' }))
+            ]),
+            vbtns
+          ]),
+          el('div', { class: 'stick-box' }, el('div', { id: 'p-rs-' + slot, class: 'stick-dot stick-' + cName }))
+        ]),
+        el('div', { class: 'controls-grid' }, [
+          el('div', { class: 'field' }, [el('label', { for: 'p-mode-' + slot, text: 'Output Mode' }), modeSel]),
+          el('div', { class: 'field' }, [el('label', { for: 'p-style-' + slot, text: 'Button Style' }), styleSel]),
+          lDz, rDz, trigThr, rInt
+        ]),
+        el('div', { class: 'row', style: 'margin-top:8px;justify-content:space-between' }, [
+          el('label', { class: 'toggle grow', style: 'margin:0' }, [el('span', { text: 'Rumble' }), rumbleChk]),
+          el('button', {
+            type: 'button', class: 'btn sm', text: 'Test Rumble',
+            onClick: async () => {
+              try { await apiPost('/api/players/' + slot + '/rumble', {}); }
+              catch (err) { showFlash('err', err.message); }
+            }
+          }),
+          el('button', {
+            type: 'button', class: 'btn sm', text: 'Customize Keys',
+            onClick: () => { kmSlot = slot; initKmDraftFor(slot); switchSection('keyboard'); }
+          }),
+          el('button', {
+            type: 'button', id: 'p-disc-' + slot, class: 'btn sm danger', text: 'Disconnect',
+            onClick: async () => {
+              try { await apiPost('/api/players/' + slot + '/disconnect', {}); }
+              catch (err) { showFlash('err', err.message); }
+            }
+          })
+        ]),
+        el('div', { class: 'row-nowrap', style: 'margin-top:8px' }, [el('div', { class: 'grow' }, swapSel), swapBtn])
+      ]);
+    }
+
+    function initDashboardGrid() {
+      const grid = document.getElementById('players-grid');
+      clearEl(grid);
+      for (let slot = 1; slot <= 4; slot++) {
+        grid.appendChild(buildPlayerCard(slot));
+      }
+    }
+
+    function renderAlerts() {
+      const stack = document.getElementById('alert-stack');
+      clearEl(stack);
+      if (flashAlert) {
+        stack.appendChild(el('div', { class: 'alert ' + flashAlert.kind }, [
+          el('span', { text: flashAlert.msg }),
+          el('button', { type: 'button', class: 'btn sm', text: 'Dismiss', onClick: () => { flashAlert = null; renderAlerts(); } })
+        ]));
+      }
+      if (!state) return;
+      if (state.legacyClientWarning) {
+        stack.appendChild(el('div', { class: 'alert', text: state.legacyClientWarning }));
+      }
+      if (state.systemNotice) {
+        stack.appendChild(el('div', { class: 'alert info', text: state.systemNotice }));
+      }
+      if (state.settingsSaveError) {
+        stack.appendChild(el('div', { class: 'alert err', text: 'Settings save error: ' + state.settingsSaveError }));
+      }
+      if (state.driverError) {
+        stack.appendChild(el('div', { class: 'alert err', text: 'Driver error: ' + state.driverError }));
+      }
+    }
+
+    function setSlider(id, val, fmtFn) {
+      if (draggingDz.has(id)) return;
+      const inp = document.getElementById(id);
+      const lbl = document.getElementById(id + '-val');
+      if (inp) inp.value = String(val);
+      if (lbl) lbl.textContent = fmtFn(val);
+    }
+
+    function renderPlayers() {
+      if (!state || !Array.isArray(state.players)) return;
+      const vigemAvailable = !!state.vigemAvailable;
+      let connCount = 0;
+
+      for (const p of state.players) {
+        const slot = p.slot;
+        const cName = SLOT_COLORS[slot];
+        if (p.connected) connCount++;
+
+        const card = document.getElementById('p-card-' + slot);
+        if (card) {
+          card.className = 'card' + (p.connected ? (p.inputStale ? ' stale' : ' ' + cName + '-live') : '');
+        }
+        const dev = document.getElementById('p-dev-' + slot);
+        if (dev) dev.textContent = p.connected ? (p.deviceName || 'Android Phone') : 'Waiting for phone';
+
+        const connPill = document.getElementById('p-conn-' + slot);
+        if (connPill) {
+          if (p.connected && !p.inputStale) { connPill.textContent = 'Connected'; connPill.className = 'pill green'; }
+          else if (p.connected && p.inputStale) { connPill.textContent = 'Input stale'; connPill.className = 'pill amber'; }
+          else if (p.connectionState === 'error') { connPill.textContent = 'Error'; connPill.className = 'pill red'; }
+          else { connPill.textContent = 'Waiting'; connPill.className = 'pill'; }
+        }
+
+        const meta = document.getElementById('p-meta-' + slot);
+        if (meta) {
+          clearEl(meta);
+          meta.appendChild(el('span', { class: 'meta-tag', text: 'Hz: ' + (p.packetsPerSec || 0) }));
+          meta.appendChild(el('span', { class: 'meta-tag', text: 'Acc: ' + (p.acceptedPackets || 0) }));
+          if (p.dupPackets) meta.appendChild(el('span', { class: 'meta-tag warn', text: 'Dup: ' + p.dupPackets }));
+          if (p.oooPackets) meta.appendChild(el('span', { class: 'meta-tag warn', text: 'OOO: ' + p.oooPackets }));
+          if (p.queueOverflowDrops) meta.appendChild(el('span', { class: 'meta-tag err', text: 'Drop: ' + p.queueOverflowDrops }));
+          if (p.controllerState) meta.appendChild(el('span', { class: 'meta-tag', text: 'Ctrl: ' + p.controllerState }));
+          if (p.xinputUserIndex !== null && p.xinputUserIndex !== undefined) {
+            meta.appendChild(el('span', { class: 'meta-tag ok', text: 'XInput #' + (p.xinputUserIndex + 1) }));
+          }
+          if (p.rumbleActive) meta.appendChild(el('span', { class: 'meta-tag warn', text: 'Rumble' }));
+        }
+
+        const errBox = document.getElementById('p-err-' + slot);
+        if (errBox) {
+          if (p.lastError) { errBox.style.display = 'flex'; errBox.textContent = p.lastError; }
+          else { errBox.style.display = 'none'; errBox.textContent = ''; }
+        }
+
+        const r = p.report || {};
+        const ls = document.getElementById('p-ls-' + slot);
+        if (ls) {
+          const lx = Math.max(-1, Math.min(1, (r.thumbLx || 0) / 32767));
+          const ly = Math.max(-1, Math.min(1, (r.thumbLy || 0) / 32767));
+          ls.style.left = (50 + lx * 34) + '%';
+          ls.style.top = (50 - ly * 34) + '%';
+        }
+        const rs = document.getElementById('p-rs-' + slot);
+        if (rs) {
+          const rx = Math.max(-1, Math.min(1, (r.thumbRx || 0) / 32767));
+          const ry = Math.max(-1, Math.min(1, (r.thumbRy || 0) / 32767));
+          rs.style.left = (50 + rx * 34) + '%';
+          rs.style.top = (50 - ry * 34) + '%';
+        }
+        const lt = document.getElementById('p-lt-' + slot);
+        if (lt) lt.style.width = Math.round(((r.leftTrigger || 0) / 255) * 100) + '%';
+        const rt = document.getElementById('p-rt-' + slot);
+        if (rt) rt.style.width = Math.round(((r.rightTrigger || 0) / 255) * 100) + '%';
+
+        const btnMask = r.buttons || 0;
+        const btns = document.getElementById('p-btns-' + slot);
+        if (btns) {
+          for (const node of btns.children) {
+            const bit = Number(node.dataset.bit);
+            node.className = 'vbtn' + ((btnMask & bit) ? ' on ' + cName : '');
           }
         }
-        prevPressed[s] = nowSet;
 
-        const banner = $(`p-banner-${s}`);
-        const pressedEl = $(`p-pressed-${s}`);
-        const lastEl = $(`p-last-${s}`);
-        if (active.length > 0) {
-          banner.className = `click-banner active-p${s}`;
-          pressedEl.className = '';
-          pressedEl.textContent = 'Active: ' + active.join(' + ');
-        } else {
-          banner.className = 'click-banner';
-          pressedEl.className = 'muted';
-          pressedEl.textContent = p.connected
-            ? (p.inputStale ? 'Input stale — outputs neutralized' : 'Idle — waiting for input')
-            : 'Waiting for device...';
-        }
-        lastEl.textContent = clickHistory[s][0] ? `Last: ${clickHistory[s][0]}` : '';
+        const s = p.settings || {};
+        const modeSel = document.getElementById('p-mode-' + slot);
+        const xboxOpt = document.getElementById('p-mode-xbox-' + slot);
+        const ds4Opt = document.getElementById('p-mode-ds4-' + slot);
+        if (xboxOpt) xboxOpt.disabled = !vigemAvailable;
+        if (ds4Opt) ds4Opt.disabled = !vigemAvailable;
+        if (modeSel && document.activeElement !== modeSel) modeSel.value = s.outputMode || 'keyboard';
 
-        const newSig = clickHistory[s].join('|');
-        if (histChanged || historySig[s] !== newSig) {
-          historySig[s] = newSig;
-          const histEl = $(`p-hist-${s}`);
-          histEl.replaceChildren();
-          clickHistory[s].forEach((h, i) => {
-            histEl.appendChild(el('span', { className: `hist-chip${i === 0 ? ` latest p${s}` : ''}` }, h));
-          });
-        }
+        const styleSel = document.getElementById('p-style-' + slot);
+        if (styleSel && document.activeElement !== styleSel) styleSel.value = s.style || 'ps';
+
+        setSlider('p-dz-' + slot, Math.round((s.deadzone || 0) * 100), v => v + '%');
+        setSlider('p-rdz-' + slot, Math.round((s.rightDeadzone !== undefined ? s.rightDeadzone : s.deadzone || 0) * 100), v => v + '%');
+        setSlider('p-tthr-' + slot, s.triggerThreshold !== undefined ? s.triggerThreshold : 80, v => String(v));
+        setSlider('p-rint-' + slot, Math.round((s.rumbleIntensity !== undefined ? s.rumbleIntensity : 1) * 100), v => v + '%');
+
+        const rumbleChk = document.getElementById('p-rumble-' + slot);
+        if (rumbleChk) rumbleChk.checked = s.rumbleEnabled !== false;
+
+        const discBtn = document.getElementById('p-disc-' + slot);
+        if (discBtn) discBtn.disabled = !p.connected;
       }
 
-      renderPendingApprovals(payload.pendingApprovals || []);
-      renderPairedDevices(payload.pairedDevices || []);
-      renderApkShare(payload.apkShare);
+      document.getElementById('connected-pill').textContent = connCount + ' / ' + (state.maxPlayers || 4) + ' connected';
     }
 
-    function renderPendingApprovals(list) {
-      const box = $('pending-list');
-      box.replaceChildren();
-      if (!list.length) {
-        box.appendChild(el('span', { className: 'muted small' }, 'No pending requests.'));
-        return;
-      }
-      for (const req of list) {
-        const row = el('div', { className: 'list-row' });
-        const meta = el('div');
-        meta.appendChild(el('strong', null, req.deviceName || 'Android Phone'));
-        meta.appendChild(el('div', { className: 'muted small' }, `${req.addr} · expires in ${req.expiresInSecs}s`));
-        row.appendChild(meta);
-        const actions = el('div', { style: 'display:flex;gap:5px' });
-        actions.appendChild(el('button', { className: 'btn sm primary', onClick: () => approvePending(req.requestId, 1) }, 'P1'));
-        actions.appendChild(el('button', { className: 'btn sm primary', onClick: () => approvePending(req.requestId, 2) }, 'P2'));
-        actions.appendChild(el('button', { className: 'btn sm danger', onClick: () => rejectPending(req.requestId) }, 'Reject'));
-        row.appendChild(actions);
-        box.appendChild(row);
-      }
-    }
-
-    function renderPairedDevices(list) {
-      $('paired-count').textContent = `${list.length} device${list.length === 1 ? '' : 's'}`;
-      const box = $('paired-list');
-      box.replaceChildren();
-      if (!list.length) {
-        box.appendChild(el('span', { className: 'muted small' }, 'No paired devices yet. Generate a QR invite or manual code to pair a phone.'));
-        return;
-      }
-      for (const dev of list) {
-        const row = el('div', { className: 'list-row' });
-        const meta = el('div');
-        meta.appendChild(el('strong', null, dev.deviceName || 'Android Phone'));
-        const statusTxt = dev.connected
-          ? `Connected as Player ${dev.activeSlot} · Style: ${dev.style === 'xbox' ? 'Xbox' : 'PS'}`
-          : `${dev.manuallyDisconnected ? 'Manually disconnected' : 'Offline'} · Last slot: P${dev.lastSlot} · Style: ${dev.style === 'xbox' ? 'Xbox' : 'PS'}`;
-        meta.appendChild(el('div', { className: 'muted small' }, statusTxt));
-        row.appendChild(meta);
-        const actions = el('div', { style: 'display:flex;gap:6px' });
-        if (dev.connected && dev.activeSlot) {
-          actions.appendChild(el('button', { className: 'btn sm', onClick: () => disconnectPlayer(dev.activeSlot) }, 'Disconnect'));
+    function renderPairing() {
+      const pend = document.getElementById('pending-list');
+      clearEl(pend);
+      const pendingList = (state && state.pendingApprovals) || [];
+      if (!pendingList.length) {
+        pend.appendChild(el('div', { class: 'muted', text: 'No pending manual pairing requests.' }));
+      } else {
+        for (const req of pendingList) {
+          const btns = [];
+          for (let s = 1; s <= 4; s++) {
+            btns.push(el('button', {
+              type: 'button', class: 'btn sm success', text: 'Approve P' + s,
+              onClick: async () => {
+                try { await apiPost('/api/pair/approve', { requestId: req.requestId, slot: s }); }
+                catch (err) { showFlash('err', err.message); }
+              }
+            }));
+          }
+          btns.push(el('button', {
+            type: 'button', class: 'btn sm danger', text: 'Reject',
+            onClick: async () => {
+              try { await apiPost('/api/pair/reject', { requestId: req.requestId }); }
+              catch (err) { showFlash('err', err.message); }
+            }
+          }));
+          pend.appendChild(el('div', { class: 'list-item' }, [
+            el('div', { class: 'row', style: 'justify-content:space-between' }, [
+              el('strong', { text: req.deviceName || 'Android Phone' }),
+              el('span', { class: 'muted', text: 'Pref P' + (req.prefSlot || 0) + ' · ' + req.expiresInSecs + 's' })
+            ]),
+            el('div', { class: 'row' }, btns)
+          ]));
         }
-        actions.appendChild(el('button', { className: 'btn sm danger', onClick: () => forgetDevice(dev.deviceId) }, 'Forget'));
-        row.appendChild(actions);
-        box.appendChild(row);
       }
+
+      const paired = document.getElementById('paired-list');
+      clearEl(paired);
+      const pairedList = (state && state.pairedDevices) || [];
+      if (!pairedList.length) {
+        paired.appendChild(el('div', { class: 'muted', text: 'No paired devices remembered yet.' }));
+      } else {
+        for (const d of pairedList) {
+          let stText = 'Offline';
+          let stCls = 'pill';
+          if (d.connected && d.activeSlot) { stText = 'Connected on P' + d.activeSlot; stCls = 'pill green'; }
+          else if (d.manuallyDisconnected) { stText = 'Manually disconnected'; stCls = 'pill amber'; }
+
+          const acts = [];
+          if (d.connected && d.activeSlot) {
+            acts.push(el('button', {
+              type: 'button', class: 'btn sm danger', text: 'Disconnect',
+              onClick: async () => {
+                try { await apiPost('/api/players/' + d.activeSlot + '/disconnect', {}); }
+                catch (err) { showFlash('err', err.message); }
+              }
+            }));
+          }
+          acts.push(el('button', {
+            type: 'button', class: 'btn sm', text: 'Forget',
+            onClick: async () => {
+              try { await apiPost('/api/devices/forget', { deviceId: d.deviceId }); }
+              catch (err) { showFlash('err', err.message); }
+            }
+          }));
+
+          paired.appendChild(el('div', { class: 'list-item' }, [
+            el('div', { class: 'row', style: 'justify-content:space-between' }, [
+              el('strong', { text: d.deviceName || 'Android Device' }),
+              el('span', { class: stCls, text: stText })
+            ]),
+            el('div', { class: 'row', style: 'justify-content:space-between' }, [
+              el('span', { class: 'muted', text: 'Last slot: P' + (d.lastSlot || 1) }),
+              el('div', { class: 'row' }, acts)
+            ])
+          ]));
+        }
+      }
+
+      renderApkShare((state && state.apkShare) || {});
     }
 
-    let lastApkQrUrl = '';
     function renderApkShare(apk) {
-      if (!apk) return;
-      const btn = $('btn-apk-toggle');
-      const status = $('apk-status');
-      const qrBox = $('apk-qr-box');
-      const urlEl = $('apk-url');
-      const shaWrap = $('apk-sha-wrap');
-
-      if (!apk.apkAvailable) {
-        btn.disabled = true;
-        btn.textContent = 'APK Not Found';
-        status.textContent = 'Build DualPad.apk or place it next to dualpad-pc.exe to share over Wi-Fi.';
-        qrBox.classList.add('hidden');
-        urlEl.classList.add('hidden');
-        shaWrap.classList.add('hidden');
-        return;
-      }
-      btn.disabled = false;
-      if (apk.enabled) {
+      const btn = document.getElementById('btn-apk-toggle');
+      const info = document.getElementById('apk-info');
+      if (apk.enabled && apk.apkUrl) {
         btn.textContent = 'Disable APK Share';
         btn.className = 'btn danger';
-        status.textContent = `Sharing enabled (expires in ${apk.expiresInSecs}s). Only DualPad.apk is exposed.`;
-        qrBox.classList.remove('hidden');
-        urlEl.classList.remove('hidden');
-        urlEl.textContent = apk.apkUrl;
-        if (apk.apkUrl !== lastApkQrUrl) {
-          lastApkQrUrl = apk.apkUrl;
-          loadQrInto(qrBox, apk.apkUrl, 215);
+        info.style.display = 'block';
+        document.getElementById('apk-url').textContent = apk.apkUrl;
+        document.getElementById('apk-sha').textContent = apk.sha256 || 'N/A';
+        apkExpiresAt = Date.now() + (apk.expiresInSecs || 0) * 1000;
+        const qrBox = document.getElementById('apk-qr-box');
+        if (qrBox.dataset.url !== apk.apkUrl) {
+          qrBox.dataset.url = apk.apkUrl;
+          loadQrImageInto(qrBox, apk.apkUrl, 220);
         }
       } else {
-        btn.textContent = 'Enable 10-min Share';
+        btn.textContent = 'Enable 10-Min APK Share';
         btn.className = 'btn primary';
-        status.textContent = 'Sharing is disabled.';
-        qrBox.classList.add('hidden');
-        urlEl.classList.add('hidden');
-        lastApkQrUrl = '';
-      }
-      if (apk.sha256) {
-        shaWrap.classList.remove('hidden');
-        $('apk-sha').textContent = apk.sha256;
-      } else {
-        shaWrap.classList.add('hidden');
-      }
-    }
-
-    async function loadInfo() {
-      try {
-        info = await fetch('/api/info').then(r => r.json());
-        applyState(info);
-        const sel = $('sel-iface');
-        if (info.interfaces && info.interfaces.length > 1) {
-          $('iface-wrap').classList.remove('hidden');
-          sel.replaceChildren();
-          for (const i of info.interfaces) {
-            const opt = el('option', { value: i.address }, `${i.name} (${i.address})`);
-            if (i.address === info.activeIp) opt.selected = true;
-            sel.appendChild(opt);
-          }
+        info.style.display = 'none';
+        apkExpiresAt = 0;
+        const qrBox = document.getElementById('apk-qr-box');
+        qrBox.dataset.url = '';
+        if (!apk.apkAvailable) {
+          document.getElementById('apk-url').textContent = 'APK file not found alongside executable.';
         }
-      } catch (e) {
-        setToastError('Could not load dashboard state from local server.');
       }
     }
 
-    async function generateQrInvite() {
-      const slot = Number($('sel-qr-slot').value || 0);
-      const inv = await apiPost('/api/pair/qr', { prefSlot: slot });
-      activeQrUri = inv.qrUri;
-      qrExpiresAt = Date.now() + inv.expiresInSecs * 1000;
-      $('qr-text').classList.remove('hidden');
-      $('qr-text').textContent = `dualpad://${info?.activeIp || ''}:${info?.udpPort || 3460} (invite #${inv.inviteId}, single-use)`;
-      await loadQrInto($('qr-box'), inv.qrUri, 215);
-      updateCountdowns();
-    }
+    function renderProfiles() {
+      const grid = document.getElementById('profiles-grid');
+      clearEl(grid);
+      const list = (state && state.profiles) || [];
+      const activeId = (state && state.activeProfile) || 'default';
+      document.getElementById('profile-pill').textContent = 'Profile: ' + activeId;
 
-    async function generateManualCode() {
-      const data = await apiPost('/api/pair/manual', {});
-      manualExpiresAt = Date.now() + data.expiresInSecs * 1000;
-      $('manual-code-box').classList.remove('hidden');
-      $('manual-code-box').textContent = data.code;
-      $('manual-meta').textContent = `PC: ${data.host}:${data.udpPort}`;
-      updateCountdowns();
-    }
-
-    function updateCountdowns() {
-      const now = Date.now();
-      if (qrExpiresAt > 0) {
-        const rem = Math.max(0, Math.round((qrExpiresAt - now) / 1000));
-        $('qr-expiry').textContent = rem > 0 ? `Expires in ${rem}s (single-use)` : 'Invite expired — generate a new QR code.';
+      for (const prof of list) {
+        const pills = (prof.players || []).map((ps, idx) =>
+          el('span', { class: 'meta-tag', text: 'P' + (idx + 1) + ': ' + ps.outputMode }));
+        const acts = [
+          el('button', {
+            type: 'button', class: 'btn sm primary', text: prof.id === activeId ? 'Active' : 'Activate',
+            onClick: async () => {
+              try {
+                await apiPost('/api/profiles/apply', { id: prof.id });
+                showFlash('ok', 'Activated profile: ' + prof.name);
+              } catch (err) { showFlash('err', err.message); }
+            }
+          }),
+          el('button', {
+            type: 'button', class: 'btn sm', text: 'Export',
+            onClick: async () => {
+              try {
+                const data = await apiGet('/api/profiles/export/' + encodeURIComponent(prof.id));
+                const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+                const a = el('a', { href: URL.createObjectURL(blob), download: 'dualpad-' + prof.id + '.json' });
+                a.click();
+                setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+              } catch (err) { showFlash('err', err.message); }
+            }
+          })
+        ];
+        if (!prof.builtIn) {
+          acts.push(el('button', {
+            type: 'button', class: 'btn sm danger', text: 'Delete',
+            onClick: async () => {
+              try {
+                await apiPost('/api/profiles/delete', { id: prof.id });
+                showFlash('ok', 'Deleted profile: ' + prof.name);
+              } catch (err) { showFlash('err', err.message); }
+            }
+          }));
+        }
+        grid.appendChild(el('div', { class: 'profile-card' + (prof.id === activeId ? ' active' : '') }, [
+          el('div', { class: 'head', style: 'margin:0' }, [
+            el('strong', { text: prof.name }),
+            el('span', { class: 'pill ' + (prof.builtIn ? 'blue' : 'amber'), text: prof.builtIn ? 'Built-in' : 'Custom' })
+          ]),
+          el('div', { class: 'muted', text: prof.description || '' }),
+          el('div', { class: 'meta-strip', style: 'margin:0' }, pills),
+          el('div', { class: 'row' }, acts)
+        ]));
       }
-      if (manualExpiresAt > 0 && $('manual-meta').textContent) {
-        const rem = Math.max(0, Math.round((manualExpiresAt - now) / 1000));
-        const base = $('manual-meta').textContent.split(' · ')[0];
-        $('manual-meta').textContent = rem > 0 ? `${base} · expires in ${rem}s` : `${base} · code expired`;
+    }
+
+    function renderWindowsDevices(snap) {
+      if (!snap) snap = (state && state.windowsDevices) || null;
+      const msg = document.getElementById('dev-status-msg');
+      const body = document.getElementById('dev-table-body');
+      clearEl(body);
+      if (!snap) { msg.textContent = 'No device scan available yet.'; return; }
+      const ts = snap.lastRefreshEpochMs ? new Date(snap.lastRefreshEpochMs).toLocaleTimeString() : 'never';
+      msg.textContent = (snap.message || ('Platform: ' + snap.platform)) + ' · Last refresh: ' + ts;
+      const devs = snap.devices || [];
+      if (!devs.length) {
+        body.appendChild(el('tr', null, el('td', { colspan: '7', class: 'muted', text: snap.supported ? 'No controllers currently detected by Windows.' : 'Device enumeration requires Windows.' })));
+        return;
+      }
+      for (const d of devs) {
+        body.appendChild(el('tr', null, [
+          el('td', { text: d.name }),
+          el('td', { text: d.controllerType }),
+          el('td', { text: d.dualpadPort ? 'Port ' + d.dualpadPort : '—' }),
+          el('td', { text: 'Win ' + (d.windowsIndex ?? '—') + ' / XI ' + (d.xinputUserIndex ?? '—') }),
+          el('td', { text: d.origin || 'unknown' }),
+          el('td', { text: d.readiness || '—' }),
+          el('td', { text: d.error || d.driverStatus || '—' })
+        ]));
       }
     }
-    setInterval(updateCountdowns, 1000);
 
-    const updatePlayer = (slot, patch) => apiPost(`/api/players/${slot}`, patch).catch(() => {});
-    const testRumble = (slot) => apiPost(`/api/players/${slot}/rumble`, {}).catch(() => {});
-    const disconnectPlayer = (slot) => apiPost(`/api/players/${slot}/disconnect`, {}).catch(() => {});
-    const forgetDevice = (deviceId) => apiPost('/api/devices/forget', { deviceId }).catch(() => {});
-    const approvePending = (requestId, slot) => apiPost('/api/pair/approve', { requestId, slot }).catch(() => {});
-    const rejectPending = (requestId) => apiPost('/api/pair/reject', { requestId }).catch(() => {});
-
-    // --- Keyboard Key Customizer ---
-    let kmSlot = 1;
-    let kmDraft = {};
-    let kmListeningField = null;
-
-    function mapDomKeyToName(e) {
-      if (e.code === 'Space') return 'Space';
-      if (e.code === 'Enter') return 'Enter';
-      if (e.code === 'NumpadEnter') return 'NumpadEnter';
+    function mapKeyEventToName(e) {
       if (e.code === 'Delete') return 'Delete';
-      if (e.code === 'Insert') return 'Insert';
-      if (e.code === 'Home') return 'Home';
-      if (e.code === 'End') return 'End';
-      if (e.code === 'PageUp') return 'PageUp';
-      if (e.code === 'PageDown') return 'PageDown';
-      if (e.code === 'ShiftLeft') return 'LShift';
-      if (e.code === 'ShiftRight') return 'RShift';
-      if (e.code === 'ControlLeft') return 'LCtrl';
-      if (e.code === 'ControlRight') return 'RCtrl';
-      if (e.code === 'AltLeft') return 'LAlt';
-      if (e.code === 'AltRight') return 'RAlt';
-      if (e.code === 'ArrowUp') return 'Up';
-      if (e.code === 'ArrowDown') return 'Down';
-      if (e.code === 'ArrowLeft') return 'Left';
-      if (e.code === 'ArrowRight') return 'Right';
-      if (e.code && e.code.startsWith('Key')) return e.code.slice(3).toUpperCase();
-      if (e.code && e.code.startsWith('Digit')) return e.code.slice(5);
-      if (e.code && e.code.startsWith('Numpad')) return e.code;
-      if (/^F\d{1,2}$/.test(e.key)) return e.key;
-      if (e.key === 'Tab') return 'Tab';
-      if (e.key === 'Backspace') return 'Backspace';
-      return e.key.length === 1 ? e.key.toUpperCase() : e.code;
+      if (e.code === 'Escape') return null;
+      if (/^Key[A-Z]$/.test(e.code)) return e.code.slice(3);
+      if (/^Digit[0-9]$/.test(e.code)) return e.code.slice(5);
+      const map = {
+        Space:'Space', Enter:'Enter', Tab:'Tab', Backspace:'Backspace',
+        ArrowUp:'ArrowUp', ArrowDown:'ArrowDown', ArrowLeft:'ArrowLeft', ArrowRight:'ArrowRight',
+        ShiftLeft:'LShift', ShiftRight:'RShift', ControlLeft:'LCtrl', ControlRight:'RCtrl',
+        AltLeft:'LAlt', AltRight:'RAlt', Home:'Home', End:'End', PageUp:'PageUp', PageDown:'PageDown',
+        Insert:'Insert', NumpadEnter:'NumpadEnter', NumpadAdd:'NumpadAdd', NumpadSubtract:'NumpadSubtract',
+        NumpadMultiply:'NumpadMultiply', NumpadDivide:'NumpadDivide', NumpadDecimal:'NumpadDecimal',
+        Semicolon:'Semicolon', Comma:'Comma', Period:'Period', Slash:'Slash', Quote:'Quote',
+        BracketLeft:'BracketLeft', BracketRight:'BracketRight', Minus:'Minus', Equal:'Equal'
+      };
+      if (map[e.code]) return map[e.code];
+      if (/^Numpad[0-9]$/.test(e.code)) return e.code;
+      if (/^F([1-9]|1[0-2])$/.test(e.code)) return e.code;
+      return e.key && e.key.length === 1 ? e.key.toUpperCase() : e.code;
     }
 
-    function renderKmGrid() {
-      const grid = $('km-grid');
-      grid.replaceChildren();
-      for (const [k, lbl] of KM_FIELDS) {
-        const row = el('div', { className: 'km-row' });
-        row.appendChild(el('span', { className: 'km-lbl' }, lbl));
-        const actions = el('div', { className: 'km-actions' });
-        const active = kmListeningField === k;
-        const val = kmDraft[k] || 'Unbound';
-        actions.appendChild(el('button', {
-          type: 'button',
-          className: `km-key-btn${active ? ' listening' : ''}`,
-          onClick: () => { kmListeningField = k; renderKmGrid(); }
-        }, active ? 'Press key...' : val));
-        actions.appendChild(el('button', {
-          type: 'button',
-          className: 'btn sm',
-          title: 'Unbind this control',
-          onClick: () => { kmDraft[k] = ''; kmListeningField = null; renderKmGrid(); }
-        }, 'Unbind'));
-        row.appendChild(actions);
-        grid.appendChild(row);
-      }
-    }
-
-    function openKeyMapper(slot) {
+    function initKmDraftFor(slot) {
       kmSlot = slot;
-      kmListeningField = null;
-      $('km-error').classList.add('hidden');
-      const p = playersData.find(x => x.slot === slot);
-      kmDraft = { ...(p?.settings?.keyMap || (slot === 1 ? KM_PRESETS.wasd : KM_PRESETS.arrows)) };
-      $('km-title').textContent = `Customize Keyboard Keys — Player ${slot}`;
-      renderKmGrid();
-      $('km-modal').classList.remove('hidden');
+      capturingField = null;
+      document.querySelectorAll('#km-player-seg button').forEach(b => b.classList.toggle('active', Number(b.dataset.slot) === slot));
+      const p = state && state.players && state.players[slot - 1];
+      kmDraft = Object.assign({}, (p && p.settings && p.settings.keyMap) || PRESET_MAPS[slot]);
+      renderKmEditor();
     }
 
-    function closeKeyMapper() {
-      kmListeningField = null;
-      $('km-modal').classList.add('hidden');
-    }
-
-    document.querySelectorAll('[data-preset]').forEach(btn => {
-      btn.addEventListener('click', () => {
-        kmDraft = { ...KM_PRESETS[btn.dataset.preset] };
-        kmListeningField = null;
-        renderKmGrid();
-      });
-    });
-
-    $('btn-km-close').onclick = closeKeyMapper;
-    $('btn-km-cancel').onclick = closeKeyMapper;
-    $('btn-km-save').onclick = async () => {
-      kmListeningField = null;
-      try {
-        // Explicitly preserve current outputMode (do NOT override Xbox -> Keyboard).
-        await apiPost(`/api/players/${kmSlot}`, { keyMap: kmDraft });
-        closeKeyMapper();
-      } catch (e) {
-        const errEl = $('km-error');
-        errEl.textContent = e.message;
-        errEl.classList.remove('hidden');
-      }
-    };
-
-    window.addEventListener('keydown', (e) => {
-      if (!kmListeningField) return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (e.key === 'Escape') {
-        kmListeningField = null;
+    function renderKmEditor() {
+      const conflicts = (state && state.keymapConflicts) || [];
+      const banner = document.getElementById('km-conflict-banner');
+      if (conflicts.length) {
+        banner.style.display = 'flex';
+        banner.textContent = 'Shared key conflicts: ' + conflicts.slice(0, 6).map(c => c.key + ' (' + c.owners.join(', ') + ')').join(' · ');
       } else {
-        kmDraft[kmListeningField] = mapDomKeyToName(e);
-        kmListeningField = null;
+        banner.style.display = 'none';
       }
-      renderKmGrid();
-    });
+      const grid = document.getElementById('km-grid');
+      clearEl(grid);
+      if (!kmDraft) return;
+      for (const [field, label] of KM_FIELDS) {
+        const val = kmDraft[field];
+        const disp = (val === '' || val === undefined || val === null)
+          ? (field.startsWith('dpad') ? '(follow stick)' : 'Unbound')
+          : val;
+        const btn = el('button', {
+          type: 'button',
+          class: 'km-key-btn' + (capturingField === field ? ' capturing' : ''),
+          text: capturingField === field ? 'Press key…' : disp,
+          onClick: () => { capturingField = field; renderKmEditor(); }
+        });
+        const unbindBtn = el('button', {
+          type: 'button', class: 'btn sm', text: 'Unbind',
+          onClick: () => {
+            kmDraft[field] = 'Unbound';
+            if (capturingField === field) capturingField = null;
+            renderKmEditor();
+          }
+        });
+        grid.appendChild(el('div', { class: 'km-row' }, [
+          el('span', { class: 'grow', text: label }),
+          btn,
+          unbindBtn
+        ]));
+      }
+    }
 
-    $('btn-swap').onclick = () => apiPost('/api/swap', {}).catch(() => {});
-    $('btn-new-qr').onclick = () => generateQrInvite().catch(() => {});
-    $('btn-new-manual').onclick = () => generateManualCode().catch(() => {});
-    $('btn-apk-toggle').onclick = () => {
-      const wantEnable = !(latestPayload?.apkShare?.enabled);
-      apiPost('/api/apk/share', { enabled: wantEnable }).catch(() => {});
-    };
-    $('sel-iface').onchange = async (e) => {
+    function renderDesktopAndDriver() {
+      if (!state) return;
+      const d = state.desktop || {};
+      const st = state.startup || {};
+      const chkWin = document.getElementById('chk-start-win');
+      const chkMin = document.getElementById('chk-start-min');
+      chkWin.checked = !!d.startWithWindows;
+      chkWin.disabled = !st.supported;
+      chkMin.checked = !!d.startMinimized;
+      document.getElementById('startup-msg').textContent = st.message || (st.enabled ? 'Registered in HKCU Run.' : 'Startup disabled (opt-in only).');
+
+      const netSel = document.getElementById('net-select');
+      if (state.interfaces && Array.isArray(state.interfaces) && document.activeElement !== netSel) {
+        clearEl(netSel);
+        for (const iface of state.interfaces) {
+          const ip = typeof iface === 'string' ? iface : iface.ip;
+          const lbl = typeof iface === 'string' ? iface : (iface.name ? iface.name + ' (' + iface.ip + ')' : iface.ip);
+          const opt = el('option', { value: ip, text: lbl });
+          if (state.activeIp === ip) opt.selected = true;
+          netSel.appendChild(opt);
+        }
+      }
+
+      const diag = state.driverDiagnostic || {};
+      const pill = document.getElementById('drv-status-pill');
+      pill.textContent = diag.status || 'unknown';
+      pill.className = 'pill ' + (diag.status === 'ready' ? 'green' : (diag.status === 'unsupportedPlatform' ? 'amber' : 'red'));
+      document.getElementById('drv-msg').textContent = diag.message || '';
+      document.getElementById('drv-maint-note').textContent = diag.maintenanceNote || 'ViGEmBus is a retired upstream project.';
+      document.getElementById('drv-pub').textContent = diag.expectedPublisher || '';
+      document.getElementById('drv-sha').textContent = diag.expectedSha256 || '';
+      const lnk = document.getElementById('drv-link');
+      if (diag.releasePage) lnk.href = diag.releasePage;
+      const consent = document.getElementById('chk-drv-consent').checked;
+      document.getElementById('btn-drv-install').disabled = !(consent && diag.canInstall);
+    }
+
+    function renderAll() {
+      if (!state) return;
+      document.getElementById('app-version').textContent = 'v' + (state.version || '1.2.0-beta.1');
+      const vPill = document.getElementById('vigem-pill');
+      vPill.textContent = state.vigemStatus || (state.vigemAvailable ? 'ViGEmBus Ready' : 'Keyboard Mode Only');
+      vPill.className = 'pill ' + (state.driverError ? 'red' : (state.vigemAvailable ? 'green' : 'amber'));
+
+      renderAlerts();
+      renderPlayers();
+      renderPairing();
+      renderProfiles();
+      renderWindowsDevices(state.windowsDevices);
+      renderDesktopAndDriver();
+      if (activeSection === 'keyboard') renderKmEditor();
+    }
+
+    async function refreshWindowsDevices(force) {
       try {
-        await apiPost('/api/network', { selectedIp: e.target.value });
-        await loadInfo();
-        generateQrInvite().catch(() => {});
-      } catch {}
-    };
+        const snap = force
+          ? await apiPost('/api/devices/windows/refresh', {})
+          : await apiGet('/api/devices/windows?force=0');
+        renderWindowsDevices(snap);
+      } catch (err) { showFlash('err', 'Device scan failed: ' + err.message); }
+    }
 
-    $('qr-tab-seg').onclick = (e) => {
-      const btn = e.target.closest('button');
-      if (!btn) return;
-      currentTab = btn.dataset.tab;
-      document.querySelectorAll('#qr-tab-seg button').forEach(b => b.classList.toggle('active', b === btn));
-      $('tab-connect').classList.toggle('hidden', currentTab !== 'connect');
-      $('tab-manual').classList.toggle('hidden', currentTab !== 'manual');
-      $('tab-apk').classList.toggle('hidden', currentTab !== 'apk');
-    };
+    async function refreshDiagnostics() {
+      try {
+        const data = await apiGet('/api/diagnostics');
+        const box = document.getElementById('diag-log-box');
+        clearEl(box);
+        const entries = data.entries || [];
+        if (!entries.length) {
+          box.appendChild(el('div', { class: 'muted', text: 'No log entries recorded.' }));
+          return;
+        }
+        for (const e of entries) {
+          const ts = e.tsEpochMs ? new Date(e.tsEpochMs).toLocaleTimeString() : '';
+          const cls = 'log-line' + (e.level === 'warn' ? ' log-warn' : (e.level === 'error' ? ' log-error' : ''));
+          box.appendChild(el('div', { class: cls, text: '[' + ts + '] [' + (e.level || 'info').toUpperCase() + '] ' + (e.source || '') + ': ' + (e.message || '') }));
+        }
+      } catch (err) { showFlash('err', 'Diagnostics failed: ' + err.message); }
+    }
 
-    let wsTimer = null;
+    async function requestNewQr() {
+      const slot = Number(document.getElementById('qr-slot-select').value || '0');
+      try {
+        const inv = await apiPost('/api/pair/qr', { prefSlot: slot });
+        document.getElementById('qr-meta').textContent = 'Single-use invite expires in ' + (inv.expiresInSecs || 120) + 's · Preferred slot: ' + (slot === 0 ? 'Auto' : 'P' + slot);
+        await loadQrImageInto(document.getElementById('qr-box'), inv.qrUri, 220);
+      } catch (err) { showFlash('err', 'QR generation failed: ' + err.message); }
+    }
+
     function connectWs() {
-      const pill = $('ws-pill');
-      pill.textContent = 'Connecting...';
-      pill.className = 'pill amber';
-      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const ws = new WebSocket(`${proto}//${location.host}/ws`);
+      const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+      const url = proto + location.host + '/ws';
+      ws = new WebSocket(url);
       ws.onopen = () => {
-        pill.textContent = 'Dashboard Live';
-        pill.className = 'pill green';
+        const p = document.getElementById('ws-pill');
+        p.textContent = 'WS Live';
+        p.className = 'pill green';
       };
       ws.onmessage = (ev) => {
         try {
           const msg = JSON.parse(ev.data);
-          if (msg.event === 'state' && msg.payload) applyState(msg.payload);
-        } catch {}
+          if (msg.event === 'state' && msg.payload) {
+            state = Object.assign({}, state || {}, msg.payload);
+            renderAll();
+          }
+        } catch (e) {}
       };
       ws.onclose = () => {
-        pill.textContent = 'Reconnecting...';
-        pill.className = 'pill red';
-        clearTimeout(wsTimer);
-        wsTimer = setTimeout(connectWs, 1500);
+        const p = document.getElementById('ws-pill');
+        p.textContent = 'WS Reconnecting…';
+        p.className = 'pill amber';
+        setTimeout(connectWs, 1200);
       };
-      ws.onerror = () => ws.close();
     }
 
-    loadInfo().then(() => {
+    function wireEvents() {
+      document.querySelectorAll('.nav-tab').forEach(btn => {
+        btn.addEventListener('click', () => switchSection(btn.dataset.section));
+      });
+      document.getElementById('btn-go-pair').addEventListener('click', () => switchSection('pair'));
+      document.getElementById('btn-disconnect-all').addEventListener('click', async () => {
+        try { await apiPost('/api/players/disconnect-all', {}); showFlash('info', 'Disconnected all active players.'); }
+        catch (err) { showFlash('err', err.message); }
+      });
+
+      document.querySelectorAll('#qr-tab-seg button').forEach(btn => {
+        btn.addEventListener('click', () => {
+          qrTab = btn.dataset.tab;
+          document.querySelectorAll('#qr-tab-seg button').forEach(b => b.classList.toggle('active', b === btn));
+          document.getElementById('tab-qr').style.display = qrTab === 'qr' ? 'block' : 'none';
+          document.getElementById('tab-manual').style.display = qrTab === 'manual' ? 'block' : 'none';
+          document.getElementById('tab-apk').style.display = qrTab === 'apk' ? 'block' : 'none';
+          if (qrTab === 'qr' && !document.querySelector('#qr-box img')) requestNewQr();
+        });
+      });
+
+      document.getElementById('btn-new-qr').addEventListener('click', requestNewQr);
+      document.getElementById('btn-new-manual').addEventListener('click', async () => {
+        try {
+          const data = await apiPost('/api/pair/manual', {});
+          const box = document.getElementById('manual-code-box');
+          box.style.display = 'block';
+          box.textContent = data.code;
+          manualExpiresAt = Date.now() + (data.expiresInSecs || 120) * 1000;
+          if (manualTimer) clearInterval(manualTimer);
+          const updateMeta = () => {
+            const left = Math.max(0, Math.round((manualExpiresAt - Date.now()) / 1000));
+            document.getElementById('manual-meta').textContent = left > 0 ? 'Code expires in ' + left + 's' : 'Code expired — generate a new one.';
+          };
+          updateMeta();
+          manualTimer = setInterval(updateMeta, 1000);
+        } catch (err) { showFlash('err', err.message); }
+      });
+
+      document.getElementById('btn-apk-toggle').addEventListener('click', async () => {
+        const currentlyOn = !!(state && state.apkShare && state.apkShare.enabled);
+        try {
+          const status = await apiPost('/api/apk/share', { enabled: !currentlyOn });
+          if (state) state.apkShare = status;
+          renderApkShare(status);
+        } catch (err) { showFlash('err', err.message); }
+      });
+
+      document.getElementById('btn-apply-pes').addEventListener('click', async () => {
+        try {
+          await apiPost('/api/profiles/apply', { id: 'pes-compat' });
+          showFlash('ok', 'Activated PES Compatibility Mode (P1 Xbox, P2 DS4, P3 Xbox, P4 DS4).');
+        } catch (err) { showFlash('err', err.message); }
+      });
+
+      document.getElementById('btn-prof-save').addEventListener('click', async () => {
+        const name = document.getElementById('prof-name').value.trim();
+        const desc = document.getElementById('prof-desc').value.trim();
+        if (!name) { showFlash('err', 'Enter a profile name first.'); return; }
+        const id = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || ('custom-' + Date.now());
+        try {
+          const players = (state.players || []).map(p => p.settings);
+          await apiPost('/api/profiles/save', { id, name, description: desc, builtIn: false, players });
+          document.getElementById('prof-name').value = '';
+          document.getElementById('prof-desc').value = '';
+          showFlash('ok', 'Saved custom profile: ' + name);
+        } catch (err) { showFlash('err', err.message); }
+      });
+
+      document.getElementById('btn-prof-import').addEventListener('click', async () => {
+        const raw = document.getElementById('prof-import-text').value;
+        try {
+          await apiPost('/api/profiles/import', { json: raw });
+          document.getElementById('prof-import-text').value = '';
+          showFlash('ok', 'Imported profile JSON.');
+        } catch (err) { showFlash('err', err.message); }
+      });
+
+      document.getElementById('btn-dev-refresh').addEventListener('click', () => refreshWindowsDevices(true));
+      document.getElementById('btn-dev-joycpl').addEventListener('click', async () => {
+        try { await apiPost('/api/devices/windows/joycpl', {}); }
+        catch (err) { showFlash('err', err.message); }
+      });
+
+      document.querySelectorAll('#km-player-seg button').forEach(btn => {
+        btn.addEventListener('click', () => initKmDraftFor(Number(btn.dataset.slot)));
+      });
+      document.getElementById('btn-km-preset-p').addEventListener('click', () => {
+        kmDraft = Object.assign({}, PRESET_MAPS[kmSlot]);
+        document.getElementById('km-status').textContent = 'Loaded P' + kmSlot + ' default preset (unsaved).';
+        renderKmEditor();
+      });
+      document.getElementById('btn-km-reset').addEventListener('click', () => initKmDraftFor(kmSlot));
+      document.getElementById('btn-km-save').addEventListener('click', async () => {
+        try {
+          await apiPost('/api/players/' + kmSlot, { keyMap: kmDraft });
+          document.getElementById('km-status').textContent = 'Saved P' + kmSlot + ' key map.';
+          showFlash('ok', 'Saved P' + kmSlot + ' keyboard mapping (output mode preserved).');
+        } catch (err) { showFlash('err', err.message); }
+      });
+
+      window.addEventListener('keydown', (e) => {
+        if (!capturingField) return;
+        e.preventDefault();
+        const mapped = mapKeyEventToName(e);
+        if (mapped) kmDraft[capturingField] = mapped;
+        capturingField = null;
+        renderKmEditor();
+      });
+
+      document.getElementById('net-select').addEventListener('change', async (e) => {
+        try {
+          const data = await apiPost('/api/network', { selectedIp: e.target.value });
+          if (state) { state.activeIp = data.activeIp; state.apkShare = data.apkShare; }
+          renderApkShare(data.apkShare || {});
+          showFlash('ok', 'Active LAN IP updated to ' + data.activeIp);
+        } catch (err) { showFlash('err', err.message); }
+      });
+
+      async function saveDesktopPrefs() {
+        try {
+          const startWithWindows = document.getElementById('chk-start-win').checked;
+          const startMinimized = document.getElementById('chk-start-min').checked;
+          const res = await apiPost('/api/desktop/settings', { startWithWindows, startMinimized });
+          if (state) { state.desktop = res.desktop; state.startup = res.startup; }
+          renderDesktopAndDriver();
+        } catch (err) { showFlash('err', err.message); }
+      }
+      document.getElementById('chk-start-win').addEventListener('change', saveDesktopPrefs);
+      document.getElementById('chk-start-min').addEventListener('change', saveDesktopPrefs);
+
+      document.getElementById('btn-app-shutdown').addEventListener('click', async () => {
+        try { await apiPost('/api/app/shutdown', {}); showFlash('info', 'DualPad PC shutdown requested.'); }
+        catch (err) { showFlash('err', err.message); }
+      });
+
+      document.getElementById('chk-drv-consent').addEventListener('change', renderDesktopAndDriver);
+      document.getElementById('btn-drv-install').addEventListener('click', async () => {
+        const consent = document.getElementById('chk-drv-consent').checked;
+        const msg = document.getElementById('drv-action-msg');
+        msg.textContent = 'Running verified installer flow…';
+        try {
+          const out = await apiPost('/api/driver/install', { consent });
+          msg.textContent = out.message || 'Install completed.';
+        } catch (err) { msg.textContent = 'Error: ' + err.message; }
+      });
+      document.getElementById('btn-drv-retry').addEventListener('click', async () => {
+        try {
+          const diag = await apiGet('/api/driver/status');
+          if (state) state.driverDiagnostic = diag;
+          renderDesktopAndDriver();
+        } catch (err) { showFlash('err', err.message); }
+      });
+      document.getElementById('btn-drv-dismiss').addEventListener('click', async () => {
+        try {
+          await apiPost('/api/driver/dismiss', { dismissed: true });
+          showFlash('info', 'ViGEmBus setup prompt dismissed.');
+        } catch (err) { showFlash('err', err.message); }
+      });
+
+      document.getElementById('btn-diag-refresh').addEventListener('click', refreshDiagnostics);
+      document.getElementById('btn-diag-clear').addEventListener('click', async () => {
+        try { await apiPost('/api/diagnostics/clear', {}); refreshDiagnostics(); }
+        catch (err) { showFlash('err', err.message); }
+      });
+      document.getElementById('btn-diag-export').addEventListener('click', async () => {
+        try {
+          const data = await apiGet('/api/diagnostics/export');
+          const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+          const a = el('a', { href: URL.createObjectURL(blob), download: 'dualpad-diagnostics.json' });
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+        } catch (err) { showFlash('err', err.message); }
+      });
+
+      setInterval(() => {
+        if (apkExpiresAt > 0) {
+          const left = Math.max(0, Math.round((apkExpiresAt - Date.now()) / 1000));
+          document.getElementById('apk-expiry').textContent = 'Expires in ' + left + 's';
+        }
+      }, 1000);
+      window.addEventListener('hashchange', () => switchSection((location.hash || '#dashboard').slice(1)));
+    }
+
+    async function boot() {
+      initDashboardGrid();
+      wireEvents();
+      try {
+        state = await apiGet('/api/info');
+        renderAll();
+      } catch (err) { showFlash('err', 'Failed to load initial state: ' + err.message); }
+      const initial = (location.hash || '#dashboard').slice(1);
+      switchSection(initial);
+      requestNewQr();
       connectWs();
-      generateQrInvite().catch(() => {});
-    });
+    }
+
+    boot();
+  })();
   </script>
 </body>
 </html>

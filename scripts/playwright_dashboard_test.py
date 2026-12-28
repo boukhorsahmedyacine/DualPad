@@ -1,20 +1,23 @@
 #!/usr/bin/env python3
 """
-DualPad v1.1.0-beta.1 Playwright headless Chromium dashboard E2E test.
+DualPad v1.2.0-beta.1 Playwright headless Chromium dashboard E2E test.
 
 Launches the compiled `dualpad-pc` binary from an extracted
-`DualPad-v1.1.0-beta.1/` layout (without `DUALPAD_APK_PATH`) and verifies:
+`DualPad-v1.2.0-beta.1/` layout (without `DUALPAD_APK_PATH`) and verifies:
 - Zero browser console errors / uncaught page errors
-- Version badge (`1.1.0-beta.1`), `Keyboard Only`, disabled Xbox option
-- Deadzone persistence across full page reload
-- Keyboard Customizer capturing `Delete`, `Unbind`, and preserving outputMode
-- Single-use QR `<img>` rendering (`naturalWidth > 0`)
-- Live WebSocket manual approval flow, active `.vbtn.on` button press highlight,
-  and browser `Disconnect` button -> `Manually disconnected`
-- APK Share tab enabling 10-min share, QR `<img>`, and downloaded SHA-256 match
+- Version badge (`1.2.0-beta.1`), `Keyboard Only`, disabled Xbox & DS4 options
+- 4-player dashboard grid (P1..P4) + deadzone persistence across full page reload
+- Responsive viewports (1280x720, 1366x768, 1920x1080, 960x700) with zero horizontal overflow
+- Game Profiles tab: 9 built-in profiles, PES Compatibility Mode activation, custom profile save/delete
+- Windows Devices tab: honest unsupported notice on Linux, Refresh action
+- Keyboard Mapping tab: 25 controls, `Delete` capture, `Unbind`, save preserving `outputMode`
+- Desktop & Diagnostics tab: ViGEmBus retired note + consent gate, sanitized diagnostics refresh
+- Pair & APK tab: single-use QR `<img>` SVG, live WebSocket manual approval -> `.vbtn.on` -> Disconnect -> Manually disconnected, APK 10-min share QR & SHA-256 match
+- Optional `--screenshots-dir` saves sanitized PNGs (never while a manual pairing code is visible)
 """
 import argparse
 import hashlib
+import hmac
 import os
 import secrets
 import shutil
@@ -42,7 +45,6 @@ def manual_auth_key(code: str) -> bytes:
 
 
 def hmac_tag16(key: bytes, body: bytes) -> bytes:
-    import hmac
     return hmac.new(key, body, hashlib.sha256).digest()[:16]
 
 
@@ -52,7 +54,6 @@ def xor_mask(domain: bytes, auth_key: bytes, c_nonce: bytes, s_nonce: bytes, dat
 
 
 def send_manual_pair_and_approve_wait(udp_port: int, code: str, dev_id: bytes):
-    import hmac
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.settimeout(0.2)
     auth = manual_auth_key(code)
@@ -69,7 +70,6 @@ def send_manual_pair_and_approve_wait(udp_port: int, code: str, dev_id: bytes):
 
 
 def wait_for_pair_ack(sock, auth: bytes, c_nonce: bytes, req: bytes, udp_port: int):
-    import hmac
     deadline = time.monotonic() + 8.0
     while time.monotonic() < deadline:
         try:
@@ -98,7 +98,6 @@ def send_button_a(sock, udp_port: int, sid: int, s_key: bytes, seq: int):
 
 
 def launch_browser(p):
-    # Prefer Playwright-managed Chromium; fall back to system Chrome if preinstalled.
     try:
         return p.chromium.launch(headless=True)
     except Exception:
@@ -108,16 +107,26 @@ def launch_browser(p):
         raise
 
 
+def assert_no_horizontal_overflow(page, label: str):
+    overflow = page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth")
+    assert overflow <= 1, f"Horizontal overflow ({overflow}px) at {label}"
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", default="pc/target/debug/dualpad-pc")
-    ap.add_argument("--expected-version", default="1.1.0-beta.1")
+    ap.add_argument("--expected-version", default="1.2.0-beta.1")
+    ap.add_argument("--screenshots-dir", default="")
     args = ap.parse_args()
 
     src_bin = os.path.abspath(args.bin)
     if not os.path.isfile(src_bin):
         print(f"ERROR: Binary not found at {src_bin}", file=sys.stderr)
         sys.exit(1)
+
+    shots_dir = Path(args.screenshots_dir) if args.screenshots_dir else None
+    if shots_dir:
+        shots_dir.mkdir(parents=True, exist_ok=True)
 
     tmp_root = Path(tempfile.mkdtemp(prefix="dualpad-pw-"))
     pkg_dir = tmp_root / f"DualPad-v{args.expected_version}"
@@ -132,7 +141,7 @@ def main():
     shutil.copy2(src_bin, bin_copy)
     os.chmod(bin_copy, 0o755)
 
-    apk_bytes = b"PK\x03\x04dualpad-playwright-apk-fixture"
+    apk_bytes = b"PK\x03\x04dualpad-v12-playwright-apk-fixture"
     (android_dir / "DualPad.apk").write_bytes(apk_bytes)
     expected_sha = hashlib.sha256(apk_bytes).hexdigest()
 
@@ -147,11 +156,12 @@ def main():
         "DUALPAD_CONFIG_DIR": str(cfg_dir),
     })
 
-    proc = subprocess.Popen([str(bin_copy)], cwd=tempfile.gettempdir(), env=env,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    proc = subprocess.Popen(
+        [str(bin_copy)], cwd=tempfile.gettempdir(), env=env,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
     sock = None
     try:
-        # Wait for HTTP
         deadline = time.monotonic() + 8.0
         ready = False
         while time.monotonic() < deadline:
@@ -169,69 +179,118 @@ def main():
 
         with sync_playwright() as p:
             browser = launch_browser(p)
-            context = browser.new_context(viewport={"width": 1280, "height": 900})
+            context = browser.new_context(viewport={"width": 1280, "height": 720})
             page = context.new_page()
             page.on("console", lambda m: console_errors.append(m.text) if m.type == "error" else None)
             page.on("pageerror", lambda e: page_errors.append(str(e)))
 
             page.goto(f"http://127.0.0.1:{http_port}/", wait_until="networkidle")
 
-            # 1. Version badge & ViGEm status on Linux
+            # 1. Version badge, ViGEm status, 4-player cards, disabled Xbox & DS4 on Linux
             ver = page.locator("#app-version").inner_text().strip()
             assert args.expected_version in ver, f"Expected version {args.expected_version}, got {ver!r}"
             pill = page.locator("#vigem-pill").inner_text().strip()
-            assert "Keyboard Only" in pill, f"Expected Keyboard Only pill, got {pill!r}"
-            assert page.locator("#p-mode-xbox-1").is_disabled(), "Xbox option must be disabled without ViGEmBus"
+            assert "Keyboard Mode Only" in pill, f"Expected Keyboard Mode Only pill, got {pill!r}"
+            assert page.locator("#players-grid article.card").count() == 4, "Must render 4 player cards"
+            for slot in range(1, 5):
+                assert page.locator(f"#p-mode-xbox-{slot}").is_disabled(), f"P{slot} Xbox option must be disabled without ViGEmBus"
+                assert page.locator(f"#p-mode-ds4-{slot}").is_disabled(), f"P{slot} DS4 option must be disabled without ViGEmBus"
 
-            # 2. Deadzone slider persistence across reload
+            # 2. Deadzone slider persistence across full reload
             page.locator("#p-dz-1").fill("28")
             page.locator("#p-dz-1").dispatch_event("input")
             page.locator("#p-dz-1").dispatch_event("change")
-            expect(page.locator("#p-dz-val-1")).to_have_text("28%")
+            expect(page.locator("#p-dz-1-val")).to_have_text("28%")
             page.reload(wait_until="networkidle")
             expect(page.locator("#p-dz-1")).to_have_value("28")
-            expect(page.locator("#p-dz-val-1")).to_have_text("28%")
+            expect(page.locator("#p-dz-1-val")).to_have_text("28%")
 
-            # 3. Keyboard Customizer: bind Delete, Unbind, save preserving outputMode
-            page.locator("button:has-text('Customize Keys')").first.click()
-            page.locator("#km-modal").wait_for(state="visible")
+            # Responsive viewport check on Dashboard
+            for vw, vh in [(1280, 720), (1366, 768), (1920, 1080), (960, 700)]:
+                page.set_viewport_size({"width": vw, "height": vh})
+                page.wait_for_timeout(120)
+                assert_no_horizontal_overflow(page, f"dashboard {vw}x{vh}")
+            page.set_viewport_size({"width": 1280, "height": 720})
+            if shots_dir:
+                page.screenshot(path=str(shots_dir / "dashboard-4p.png"), full_page=True)
+
+            # 3. Game Profiles tab: 9 built-ins, PES activation, custom save/delete
+            page.locator(".nav-tab[data-section='profiles']").click()
+            expect(page.locator("#profiles-grid .profile-card")).to_have_count(9)
+            page.locator("#btn-apply-pes").click()
+            expect(page.locator("#profile-pill")).to_contain_text("pes-compat", timeout=4000)
+            page.locator("#prof-name").fill("PW Custom Profile")
+            page.locator("#prof-desc").fill("Playwright test")
+            page.locator("#btn-prof-save").click()
+            expect(page.locator("#profiles-grid .profile-card")).to_have_count(10, timeout=4000)
+            if shots_dir:
+                page.screenshot(path=str(shots_dir / "profiles.png"), full_page=True)
+            page.locator("#profiles-grid .profile-card:has-text('PW Custom Profile') button:has-text('Delete')").click()
+            expect(page.locator("#profiles-grid .profile-card")).to_have_count(9, timeout=4000)
+
+            # 4. Windows Devices tab
+            page.locator(".nav-tab[data-section='devices']").click()
+            page.locator("#btn-dev-refresh").click()
+            expect(page.locator("#dev-status-msg")).to_contain_text("Windows", timeout=4000)
+            assert_no_horizontal_overflow(page, "devices 1280x720")
+            if shots_dir:
+                page.screenshot(path=str(shots_dir / "devices.png"), full_page=True)
+
+            # 5. Keyboard Mapping tab: 25 controls, Delete capture, Unbind, save preserves outputMode
+            page.locator(".nav-tab[data-section='keyboard']").click()
+            expect(page.locator("#km-grid .km-row")).to_have_count(25)
             first_key_btn = page.locator("#km-grid .km-row .km-key-btn").first
             first_key_btn.click()
             page.keyboard.press("Delete")
             assert first_key_btn.inner_text().strip() == "Delete", f"Expected Delete binding, got {first_key_btn.inner_text()!r}"
-            second_unbind = page.locator("#km-grid .km-row button:has-text('Unbind')").nth(1)
-            second_unbind.click()
+            page.locator("#km-grid .km-row button:has-text('Unbind')").nth(1).click()
             assert page.locator("#km-grid .km-row .km-key-btn").nth(1).inner_text().strip() == "Unbound"
             page.locator("#btn-km-save").click()
-            page.locator("#km-modal").wait_for(state="hidden")
+            expect(page.locator("#km-status")).to_contain_text("Saved", timeout=4000)
+            if shots_dir:
+                page.screenshot(path=str(shots_dir / "keyboard.png"), full_page=True)
+            page.locator(".nav-tab[data-section='dashboard']").click()
             assert page.locator("#p-mode-1").input_value() == "keyboard", "Keymap save must preserve outputMode"
 
-            # 4. QR invite <img> renders real SVG data URI
+            # 6. Desktop & Diagnostics tab: ViGEmBus retired note + consent gate + logs
+            page.locator(".nav-tab[data-section='desktop']").click()
+            expect(page.locator("#drv-maint-note")).to_contain_text("retired", timeout=4000)
+            assert page.locator("#btn-drv-install").is_disabled(), "Install button must be disabled without consent"
+            page.locator("#btn-diag-refresh").click()
+            expect(page.locator("#diag-log-box")).to_be_visible()
+            if shots_dir:
+                page.screenshot(path=str(shots_dir / "desktop-diagnostics.png"), full_page=True)
+
+            # 7. Pair & APK tab: QR image first (safe to screenshot), then manual live approval (NO screenshot of code!)
+            page.locator(".nav-tab[data-section='pair']").click()
             qr_img = page.locator("#qr-box img")
-            qr_img.wait_for(state="visible")
+            qr_img.wait_for(state="visible", timeout=4000)
             src = qr_img.get_attribute("src") or ""
             assert src.startswith("data:image/svg+xml"), f"Unexpected QR img src: {src[:40]!r}"
             page.wait_for_function("() => { const i = document.querySelector('#qr-box img'); return i && i.complete && i.naturalWidth > 0; }")
+            if shots_dir:
+                page.screenshot(path=str(shots_dir / "pair-qr.png"), full_page=True)
 
-            # 5. Live WebSocket manual approval + .vbtn.on + Disconnect -> Manually disconnected
             page.locator("#qr-tab-seg button[data-tab='manual']").click()
             page.locator("#btn-new-manual").click()
             page.locator("#manual-code-box").wait_for(state="visible")
             code = page.locator("#manual-code-box").inner_text().strip()
-            assert len(code) == 6 and code.isdigit(), f"Bad manual code: {code!r}"
+            assert len(code) == 6 and code.isdigit(), "Generated manual code must be 6 digits"
 
             sock, auth, c_nonce, req = send_manual_pair_and_approve_wait(udp_port, code, secrets.token_bytes(16))
             page.locator("#pending-list button:has-text('P1')").wait_for(state="visible", timeout=5000)
             page.locator("#pending-list button:has-text('P1')").click()
             sid, s_key = wait_for_pair_ack(sock, auth, c_nonce, req, udp_port)
 
+            page.locator(".nav-tab[data-section='dashboard']").click()
             send_button_a(sock, udp_port, sid, s_key, 1)
             page.locator("#p-btns-1 .vbtn.on").first.wait_for(state="visible", timeout=4000)
 
+            page.locator(".nav-tab[data-section='pair']").click()
             page.locator("#paired-list button:has-text('Disconnect')").first.click()
             expect(page.locator("#paired-list")).to_contain_text("Manually disconnected", timeout=4000)
 
-            # 6. APK Share tab: enable share, QR image renders, SHA-256 matches download
+            # 8. APK Share tab
             page.locator("#qr-tab-seg button[data-tab='apk']").click()
             page.locator("#btn-apk-toggle").click()
             page.locator("#apk-url").wait_for(state="visible", timeout=4000)
@@ -248,15 +307,15 @@ def main():
             browser.close()
 
         assert not console_errors, f"Browser console errors: {console_errors}"
-        assert not page_errors, f"Browser page errors: {page_errors}"
-        print("SUCCESS: Playwright dashboard E2E checks passed (0 console/page errors).")
+        assert not page_errors, f"Uncaught page errors: {page_errors}"
+        print(f"PASS: Playwright v{args.expected_version} 4-player dashboard E2E succeeded across all 6 tabs & 4 viewports.")
     finally:
         if sock:
             sock.close()
         proc.terminate()
         try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
+            proc.wait(timeout=3)
+        except Exception:
             proc.kill()
         shutil.rmtree(tmp_root, ignore_errors=True)
 

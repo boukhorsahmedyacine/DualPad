@@ -29,6 +29,7 @@ test('settings.html avoids untrusted innerHTML and fixes key mapper & deadzone b
   assert.ok(html.includes('min: \'0\', max: \'45\''), 'deadzone slider must match server 0..45% range');
   assert.ok(html.includes('draggingDz'), 'must not overwrite slider while dragging');
   assert.ok(html.includes('xboxOpt.disabled = !vigemAvailable'), 'must disable Xbox when ViGEm unavailable');
+  assert.ok(html.includes('ds4Opt.disabled = !vigemAvailable'), 'must disable DS4 when ViGEm unavailable');
   assert.ok(html.includes("if (e.code === 'Delete') return 'Delete';"), 'Delete key must be bindable');
   assert.ok(html.includes("'Unbind'"), 'must offer dedicated Unbind button');
   assert.ok(html.includes('{ keyMap: kmDraft }'), 'saving key map must preserve outputMode');
@@ -136,7 +137,9 @@ test('live admin server enforces CSRF, Host, Origin, validation, QR invite, and 
     });
     assert.equal(okDz.status, 200);
     const info = await (await fetch(`http://127.0.0.1:${httpPort}/api/info`)).json();
-    assert.equal(info.version, '1.1.0-beta.1');
+    assert.equal(info.version, '1.2.0-beta.1');
+    assert.equal(info.maxPlayers, 4);
+    assert.equal(info.app, 'DualPad');
     assert.equal(info.vigemAvailable, false);
     assert.ok(Math.abs(info.players[0].settings.deadzone - 0.25) < 0.001);
 
@@ -170,7 +173,30 @@ test('live admin server enforces CSRF, Host, Origin, validation, QR invite, and 
     });
     ws.close();
     assert.equal(wsMsg.event, 'state');
-    assert.equal(wsMsg.payload.version, '1.1.0-beta.1');
+    assert.equal(wsMsg.payload.version, '1.2.0-beta.1');
+    assert.equal(wsMsg.payload.maxPlayers, 4);
+
+    // 9. v1.2 endpoints: profiles, devices, driver consent gate, desktop, diagnostics
+    const profRes = await (await fetch(`http://127.0.0.1:${httpPort}/api/profiles`)).json();
+    assert.equal(profRes.profiles.length, 9);
+    const applyPes = await fetch(`http://127.0.0.1:${httpPort}/api/profiles/apply`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-DualPad-Token': token },
+      body: JSON.stringify({ id: 'pes-compat' }),
+    });
+    assert.equal(applyPes.status, 200);
+    const devRes = await (await fetch(`http://127.0.0.1:${httpPort}/api/devices/windows`)).json();
+    assert.equal(devRes.supported, false);
+    const drvSt = await (await fetch(`http://127.0.0.1:${httpPort}/api/driver/status`)).json();
+    assert.equal(drvSt.status, 'unsupportedPlatform');
+    const drvNoConsent = await fetch(`http://127.0.0.1:${httpPort}/api/driver/install`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-DualPad-Token': token },
+      body: JSON.stringify({ consent: false }),
+    });
+    assert.equal(drvNoConsent.status, 400);
+    const deskRes = await (await fetch(`http://127.0.0.1:${httpPort}/api/desktop/settings`)).json();
+    assert.equal(typeof deskRes.desktop.startWithWindows, 'boolean');
+    const diagRes = await (await fetch(`http://127.0.0.1:${httpPort}/api/diagnostics`)).json();
+    assert.equal(diagRes.version, '1.2.0-beta.1');
   } finally {
     proc.kill('SIGTERM');
     await new Promise(r => proc.once('exit', r));
@@ -178,11 +204,11 @@ test('live admin server enforces CSRF, Host, Origin, validation, QR invite, and 
   }
 });
 
-test('extracted DualPad-v1.1.0-beta.1 layout discovers DualPad.apk without DUALPAD_APK_PATH and serves matching QR & SHA-256', async () => {
+test('extracted DualPad-v1.2.0-beta.1 layout discovers DualPad.apk without DUALPAD_APK_PATH and serves matching QR & SHA-256', async () => {
   assert.ok(fs.existsSync(BIN), `Binary not built at ${BIN}`);
   const { createHash } = await import('node:crypto');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dualpad-pkg-'));
-  const pkgDir = path.join(root, 'DualPad-v1.1.0-beta.1');
+  const pkgDir = path.join(root, 'DualPad-v1.2.0-beta.1');
   const winDir = path.join(pkgDir, 'windows');
   const androidDir = path.join(pkgDir, 'android');
   const cfgDir = path.join(root, 'cfg');
@@ -194,7 +220,7 @@ test('extracted DualPad-v1.1.0-beta.1 layout discovers DualPad.apk without DUALP
   fs.copyFileSync(BIN, binCopy);
   fs.chmodSync(binCopy, 0o755);
 
-  const apkBytes = Buffer.from('PK\x03\x04dualpad-v1.1.0-testing-bundle-apk-bytes');
+  const apkBytes = Buffer.from('PK\x03\x04dualpad-v1.2.0-testing-bundle-apk-bytes');
   const apkFile = path.join(androidDir, 'DualPad.apk');
   fs.writeFileSync(apkFile, apkBytes);
   const expectedSha = createHash('sha256').update(apkBytes).digest('hex');
