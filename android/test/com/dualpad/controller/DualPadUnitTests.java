@@ -948,4 +948,144 @@ public class DualPadUnitTests {
         assertThrows(IllegalArgumentException.class, () ->
                 ProtocolV11.ConnectionConfig.forManual("192.168.1.5", "3460", 5, "123456"));
     }
+
+    @Test
+    public void volumeKeyPressReleaseAndRepeatIgnoreWorkCleanly() {
+        VolumeKeyLogic v = new VolumeKeyLogic();
+        v.setEnabled(true);
+        assertTrue(v.onKeyDown(VolumeKeyLogic.KEYCODE_VOLUME_UP, 0));
+        assertEquals(VolumeKeyLogic.BTN_R1_MASK, v.getButtonMask());
+        // Repeated keydown while held must stay consumed without toggling state.
+        assertTrue(v.onKeyDown(VolumeKeyLogic.KEYCODE_VOLUME_UP, 5));
+        assertEquals(VolumeKeyLogic.BTN_R1_MASK, v.getButtonMask());
+        assertTrue(v.onKeyUp(VolumeKeyLogic.KEYCODE_VOLUME_UP));
+        assertEquals(0, v.getButtonMask());
+
+        assertTrue(v.onKeyDown(VolumeKeyLogic.KEYCODE_VOLUME_DOWN, 0));
+        assertEquals(VolumeKeyLogic.BTN_L1_MASK, v.getButtonMask());
+        assertTrue(v.onKeyDown(VolumeKeyLogic.KEYCODE_VOLUME_DOWN, 2));
+        assertEquals(VolumeKeyLogic.BTN_L1_MASK, v.getButtonMask());
+        assertTrue(v.onKeyUp(VolumeKeyLogic.KEYCODE_VOLUME_DOWN));
+        assertEquals(0, v.getButtonMask());
+    }
+
+    @Test
+    public void analogTriggerPartialFullAndReleaseValuesMatchCurve() {
+        AnalogTriggerLogic trig = new AnalogTriggerLogic();
+        assertEquals(AnalogTriggerLogic.MODE_ANALOG, trig.getMode());
+        assertTrue(trig.pressLeft(10, 0.30f));
+        int partialL = trig.getLeftValue();
+        assertTrue("Expected partial L2 in (20,230), got " + partialL, partialL > 20 && partialL < 230);
+        assertTrue(trig.movePointer(10, 1.0f, 0.0f));
+        assertEquals(255, trig.getLeftValue());
+        assertTrue(trig.releasePointer(10));
+        assertEquals(0, trig.getLeftValue());
+
+        assertTrue(trig.pressRight(11, 0.45f));
+        int partialR = trig.getRightValue();
+        assertTrue("Expected partial R2 in (40,220), got " + partialR, partialR > 40 && partialR < 220);
+        assertTrue(trig.movePointer(11, 0.0f, 0.99f));
+        assertEquals(255, trig.getRightValue());
+        assertTrue(trig.releasePointer(11));
+        assertEquals(0, trig.getRightValue());
+    }
+
+    @Test
+    public void floatingStickActivatesDragsAndRecentersCleanly() {
+        FloatingStickLogic fs = new FloatingStickLogic();
+        fs.configure(120f, 320f, 80f, 20f, 450f, 120f, 600f);
+        fs.setFloatingEnabled(true);
+        assertTrue(fs.isWithinActivationRegion(300f, 350f));
+        fs.onDown(300f, 350f);
+        assertTrue(fs.isActive());
+        assertEquals(300f, fs.getAnchorX(), 0.01f);
+        assertEquals(350f, fs.getAnchorY(), 0.01f);
+
+        fs.onMove(380f, 310f);
+        assertTrue(fs.getNormX() > 0.7f);
+        assertTrue(fs.getNormY() > 0.3f); // screen up -> positive stick Y
+
+        fs.reset();
+        assertFalse(fs.isActive());
+        assertEquals(0f, fs.getNormX(), 0.001f);
+        assertEquals(0f, fs.getNormY(), 0.001f);
+        assertEquals(120f, fs.getAnchorX(), 0.01f);
+        assertEquals(320f, fs.getAnchorY(), 0.01f);
+    }
+
+    @Test
+    public void turboGeneratesMultipleTransitionsAndStopsOnRelease() {
+        FakeClock clock = new FakeClock();
+        ButtonModeLogic b = new ButtonModeLogic(4, clock::nanoTime);
+        b.setTurboHz(10); // 50 ms half-period
+        b.setMode(0, ButtonModeLogic.MODE_TURBO);
+
+        b.onPhysicalDown(0);
+        int transitions = 1; // initial ON
+        boolean prev = b.isOutputActive(0);
+        assertTrue(prev);
+        for (int i = 0; i < 6; i++) {
+            clock.advanceMs(50);
+            b.tick();
+            boolean cur = b.isOutputActive(0);
+            if (cur != prev) {
+                transitions++;
+                prev = cur;
+            }
+        }
+        assertTrue("Expected >= 4 turbo transitions, got " + transitions, transitions >= 4);
+
+        b.onPhysicalUp(0);
+        assertFalse(b.isOutputActive(0));
+        assertFalse(b.hasActiveTurbo());
+        // Advancing clock after release must NEVER turn output back ON.
+        for (int i = 0; i < 6; i++) {
+            clock.advanceMs(50);
+            assertFalse(b.tick());
+            assertFalse(b.isOutputActive(0));
+        }
+    }
+
+    @Test
+    public void toggleAndLayoutSwitchResetNeutralizeAllActiveControls() {
+        FakeClock clock = new FakeClock();
+        ButtonModeLogic modes = new ButtonModeLogic(4, clock::nanoTime);
+        MultiTouchState touch = new MultiTouchState();
+        AnalogTriggerLogic trig = new AnalogTriggerLogic();
+        FloatingStickLogic fs = new FloatingStickLogic();
+        VolumeKeyLogic vol = new VolumeKeyLogic();
+
+        modes.setMode(1, ButtonModeLogic.MODE_TOGGLE);
+        modes.onPhysicalDown(1);
+        modes.onPhysicalUp(1);
+        assertTrue(modes.isOutputActive(1));
+
+        touch.pointerDownHold(0, 0x1000);
+        touch.toggle(0x2000);
+        touch.setPointerDpadMask(2, DpadLogic.BTN_DPAD_UP);
+        trig.pressLeft(3, 0.8f);
+        fs.configure(100f, 300f, 60f, 20f, 400f, 100f, 500f);
+        fs.setFloatingEnabled(true);
+        fs.onDown(200f, 300f);
+        fs.onMove(250f, 300f);
+        vol.setEnabled(true);
+        vol.onKeyDown(VolumeKeyLogic.KEYCODE_VOLUME_UP, 0);
+
+        // Simulate rebuildLayout / layout switch neutralization
+        modes.clearAll();
+        touch.resetAll();
+        trig.reset();
+        fs.reset();
+        vol.clear();
+
+        assertFalse(modes.isOutputActive(1));
+        assertFalse(touch.isHeld(0x1000));
+        assertFalse(touch.isToggledOn(0x2000));
+        assertEquals(0, touch.combinedDpadMask());
+        assertEquals(0, trig.getLeftValue());
+        assertEquals(0, trig.getRightValue());
+        assertFalse(fs.isActive());
+        assertEquals(0f, fs.getNormX(), 0.001f);
+        assertEquals(0, vol.getButtonMask());
+    }
 }

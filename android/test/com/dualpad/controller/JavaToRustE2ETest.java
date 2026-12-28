@@ -718,7 +718,33 @@ public class JavaToRustE2ETest {
             }
 
             // Switch game profiles while all 4 clients stream analog triggers, right stick, and 8-way D-pad
-            srv.postJson("/api/profiles/apply", "{\"id\":\"pes-compat\"}");
+            HttpRequest telReq = HttpRequest.newBuilder()
+                    .uri(URI.create("http://127.0.0.1:" + srv.httpPort + "/api/test/telemetry"))
+                    .GET().build();
+            HttpResponse<String> telResp = srv.http.send(telReq, HttpResponse.BodyHandlers.ofString());
+            boolean isHarness = (telResp.statusCode() == 200 && telResp.body().contains("\"isMockHarness\":true"));
+            HttpRequest pesReq = HttpRequest.newBuilder()
+                    .uri(URI.create("http://127.0.0.1:" + srv.httpPort + "/api/profiles/apply"))
+                    .header("Content-Type", "application/json")
+                    .header("X-DualPad-Token", srv.token)
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"id\":\"pes-compat\"}"))
+                    .build();
+            HttpResponse<String> pesResp = srv.http.send(pesReq, HttpResponse.BodyHandlers.ofString());
+            if (isHarness) {
+                assertEquals("Expected pes-compat 200 on test harness: " + pesResp.body(), 200, pesResp.statusCode());
+                assertTrue("Expected mixed Xbox/DS4 active kinds on harness", waitUntil(3000, () -> {
+                    try {
+                        String body = srv.getJson("/api/test/telemetry");
+                        return body.contains("\"activeKind\":\"xbox\"")
+                                && body.contains("\"activeKind\":\"ds4\"")
+                                && body.contains("\"ds4ProductId\":2508");
+                    } catch (Exception e) {
+                        return false;
+                    }
+                }));
+            } else {
+                assertEquals("Expected pes-compat 409 (no silent fallback) when ViGEm unavailable", 409, pesResp.statusCode());
+            }
             srv.postJson("/api/profiles/apply", "{\"id\":\"keyboard-4p\"}");
             double[] lossMatrix = {0.0, 0.01, 0.05, 0.10, 0.20};
             for (int phase = 0; phase < lossMatrix.length; phase++) {

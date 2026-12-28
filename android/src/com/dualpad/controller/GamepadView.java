@@ -487,6 +487,108 @@ public class GamepadView extends View {
         rebuildLayout(w, h);
     }
 
+    @Override
+    protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+        super.onLayout(changed, left, top, right, bottom);
+        updateAccessibilityLayoutSummary();
+    }
+
+    private static Control findIn(List<Control> list, int id) {
+        for (Control c : list) {
+            if (c.id == id) return c;
+        }
+        return null;
+    }
+
+    private static char modeChar(int mode) {
+        if (mode == ButtonModeLogic.MODE_TOGGLE) return 'T';
+        if (mode == ButtonModeLogic.MODE_TURBO) return 'R';
+        return 'H';
+    }
+
+    private void appendCtrlPoint(StringBuilder sb, String key, List<Control> list, int id, int ox, int oy) {
+        Control c = findIn(list, id);
+        if (c == null) return;
+        sb.append('|').append(key).append('=')
+                .append(Math.round(ox + c.cx)).append(',').append(Math.round(oy + c.cy));
+    }
+
+    private void appendCtrlRect(StringBuilder sb, String key, List<Control> list, int id, int ox, int oy) {
+        Control c = findIn(list, id);
+        if (c == null || c.rect == null) return;
+        sb.append('|').append(key).append('=')
+                .append(Math.round(ox + c.rect.left)).append(',')
+                .append(Math.round(oy + c.rect.top)).append(',')
+                .append(Math.round(ox + c.rect.right)).append(',')
+                .append(Math.round(oy + c.rect.bottom));
+    }
+
+    private void updateAccessibilityLayoutSummary() {
+        int w = getWidth();
+        int h = getHeight();
+        if (w <= 0 || h <= 0 || controls.isEmpty()) return;
+        int[] loc = new int[2];
+        getLocationOnScreen(loc);
+        int ox = loc[0];
+        int oy = loc[1];
+
+        String layLbl = layoutMode == LAYOUT_RACING ? "RACING"
+                : layoutMode == LAYOUT_FIGHTING ? "FIGHT" : "DUAL";
+        Control cA = findIn(controls, BTN_A);
+        Control cB = findIn(controls, BTN_B);
+        Control cX = findIn(controls, BTN_X);
+        Control cY = findIn(controls, BTN_Y);
+
+        StringBuilder sb = new StringBuilder(384);
+        sb.append("dualpad_canvas")
+                .append("|layout=").append(layLbl)
+                .append("|edit=").append(editMode ? 1 : 0)
+                .append("|vol=").append(volumeKeys.isEnabled() ? 1 : 0)
+                .append("|float=").append(floatingLeft.isFloatingEnabled() ? 1 : 0)
+                .append("|trig=").append(analogTriggers.getMode() == AnalogTriggerLogic.MODE_ANALOG ? 'A' : 'D')
+                .append("|turbo=").append(buttonModes.getTurboHz())
+                .append("|mA=").append(cA != null ? modeChar(cA.btnMode) : 'H')
+                .append("|mB=").append(cB != null ? modeChar(cB.btnMode) : 'H')
+                .append("|mX=").append(cX != null ? modeChar(cX.btnMode) : 'H')
+                .append("|mY=").append(cY != null ? modeChar(cY.btnMode) : 'H');
+
+        appendCtrlPoint(sb, "A", controls, BTN_A, ox, oy);
+        appendCtrlPoint(sb, "B", controls, BTN_B, ox, oy);
+        appendCtrlPoint(sb, "X", controls, BTN_X, ox, oy);
+        appendCtrlPoint(sb, "Y", controls, BTN_Y, ox, oy);
+        if (leftStick.baseRadius > 0f) {
+            sb.append("|LS=")
+                    .append(Math.round(ox + leftStick.baseX)).append(',')
+                    .append(Math.round(oy + leftStick.baseY)).append(',')
+                    .append(Math.round(leftStick.radius()));
+        }
+        if (rightStick.baseRadius > 0f) {
+            sb.append("|RS=")
+                    .append(Math.round(ox + rightStick.baseX)).append(',')
+                    .append(Math.round(oy + rightStick.baseY)).append(',')
+                    .append(Math.round(rightStick.radius()));
+        }
+        appendCtrlRect(sb, "L2", controls, SPECIAL_L2, ox, oy);
+        appendCtrlRect(sb, "R2", controls, SPECIAL_R2, ox, oy);
+        appendCtrlPoint(sb, "HUD_EDIT", controls, SPECIAL_EDIT_MODE, ox, oy);
+        appendCtrlPoint(sb, "HUD_VOL", controls, SPECIAL_TOGGLE_VOL, ox, oy);
+        appendCtrlPoint(sb, "HUD_LAYOUT", controls, SPECIAL_CYCLE_LAYOUT, ox, oy);
+        appendCtrlPoint(sb, "EDIT_DONE", editButtons, EDIT_DONE, ox, oy);
+        appendCtrlPoint(sb, "EDIT_MODE", editButtons, EDIT_TOGGLE_MODE, ox, oy);
+        appendCtrlPoint(sb, "EDIT_FLOAT", editButtons, EDIT_FLOAT_STICK, ox, oy);
+        appendCtrlPoint(sb, "EDIT_TRIG", editButtons, EDIT_TRIG_MODE, ox, oy);
+        appendCtrlPoint(sb, "EDIT_TURBO", editButtons, EDIT_TURBO_HZ, ox, oy);
+        appendCtrlPoint(sb, "EDIT_RESET", editButtons, EDIT_RESET, ox, oy);
+
+        float sw = Math.max(1f, w - safeLeft - safeRight);
+        float sh = Math.max(1f, h - safeTop - safeBottom);
+        sb.append("|FLOAT_ZONE=")
+                .append(Math.round(ox + safeLeft + sw * 0.34f)).append(',')
+                .append(Math.round(oy + safeTop + sh * 0.36f));
+
+        setContentDescription(sb.toString());
+    }
+
     private String prefPrefix() {
         return "L" + layoutMode + "_";
     }
@@ -620,6 +722,7 @@ public class GamepadView extends View {
         rightStick.knobX = rightStick.baseX;
         rightStick.knobY = rightStick.baseY;
         updateGestureExclusion(w, h);
+        updateAccessibilityLayoutSummary();
     }
 
     private void updateReconnectVisibility() {
@@ -1079,13 +1182,16 @@ public class GamepadView extends View {
                     selectedStick = null;
                     updateGestureExclusion(getWidth(), getHeight());
                     notifyGyroState();
+                    updateAccessibilityLayoutSummary();
                     invalidate();
                 } else if (tb.id == EDIT_RESET) {
                     resetCurrentCustomizations();
                 } else if (tb.id == EDIT_SIZE_DOWN) {
                     adjustSelectedScale(-0.12f);
+                    updateAccessibilityLayoutSummary();
                 } else if (tb.id == EDIT_SIZE_UP) {
                     adjustSelectedScale(0.12f);
+                    updateAccessibilityLayoutSummary();
                 } else if (tb.id == EDIT_TOGGLE_MODE && selectedControl != null && supportsButtonMode(selectedControl.id)) {
                     int next = (selectedControl.btnMode + 1) % 3;
                     selectedControl.btnMode = next;
@@ -1094,6 +1200,7 @@ public class GamepadView extends View {
                     }
                     int bIdx = buttonModeIndex(selectedControl.id);
                     if (bIdx >= 0) buttonModes.setMode(bIdx, next);
+                    updateAccessibilityLayoutSummary();
                     invalidate();
                 } else if (tb.id == EDIT_TURBO_HZ) {
                     int[] rates = ButtonModeLogic.SUPPORTED_TURBO_HZ;
@@ -1103,14 +1210,17 @@ public class GamepadView extends View {
                         if (rates[i] == cur) { nextIdx = (i + 1) % rates.length; break; }
                     }
                     buttonModes.setTurboHz(rates[nextIdx]);
+                    updateAccessibilityLayoutSummary();
                     invalidate();
                 } else if (tb.id == EDIT_TRIG_MODE) {
                     int nextMode = (analogTriggers.getMode() == AnalogTriggerLogic.MODE_ANALOG)
                             ? AnalogTriggerLogic.MODE_DIGITAL : AnalogTriggerLogic.MODE_ANALOG;
                     analogTriggers.setMode(nextMode);
+                    updateAccessibilityLayoutSummary();
                     invalidate();
                 } else if (tb.id == EDIT_FLOAT_STICK) {
                     floatingLeft.setFloatingEnabled(!floatingLeft.isFloatingEnabled());
+                    updateAccessibilityLayoutSummary();
                     invalidate();
                 }
                 return true;
@@ -1181,6 +1291,7 @@ public class GamepadView extends View {
 
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             draggingInEdit = false;
+            updateAccessibilityLayoutSummary();
         }
         return true;
     }
@@ -1225,12 +1336,14 @@ public class GamepadView extends View {
                     break;
                 }
             }
+            updateAccessibilityLayoutSummary();
             invalidate();
         } else if (id == SPECIAL_TOGGLE_VOL) {
             boolean next = !volumeKeys.isEnabled();
             volumeKeys.setEnabled(next);
             layoutPrefs.edit().putBoolean("vol_keys_enabled", next).apply();
             emitCurrentState();
+            updateAccessibilityLayoutSummary();
             invalidate();
         } else if (id == SPECIAL_TOGGLE_GYRO) {
             if (!gyroSupported) return;

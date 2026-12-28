@@ -113,8 +113,9 @@ else
 fi
 
 echo "Verifying APK archive contents..."
-unzip -l "$FINAL_NAME" | grep -q 'classes.dex'
-unzip -l "$FINAL_NAME" | grep -q 'AndroidManifest.xml'
+APK_LIST="$(unzip -l "$FINAL_NAME")"
+grep -q 'classes.dex' <<<"$APK_LIST"
+grep -q 'AndroidManifest.xml' <<<"$APK_LIST"
 
 DEST="${OUT_PATH:-$REPO_ROOT/$FINAL_NAME}"
 mkdir -p "$(dirname "$DEST")"
