@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """
-DualPad v1.1.0-beta.1 two-player simulated soak test & resource monitor.
+DualPad v1.2.0-beta.1 four-player simulated soak test & resource monitor.
 Pure Python 3 stdlib (zero external dependencies).
 
-Drives two simultaneous HMAC-SHA256 Protocol v1.1 controllers at ~60 Hz each,
+Drives four simultaneous HMAC-SHA256 Protocol v1.1 controllers at ~60 Hz each
+(8-way D-pad, analog triggers, left & right analog sticks, turbo-like digital pulses),
 1 Hz matched RTT pings, an active RFC 6455 WebSocket dashboard subscriber, and
-periodic swaps, style toggles, stale-input recovery pauses, test vibration,
-and manual disconnect + user-initiated reconnect cycles while sampling
-/proc/<pid>/{stat,status,fd}.
+periodic cycles covering all 6 pairwise swaps, profile switches, style toggles,
+stale-input recovery pauses, simulated packet drops, test vibration, and manual
+disconnect + intentional user reconnect cycles while sampling /proc/<pid>.
 """
 import argparse
 import base64
@@ -15,7 +16,9 @@ import hashlib
 import hmac
 import json
 import os
+import random
 import secrets
+import shutil
 import socket
 import statistics
 import struct
@@ -33,15 +36,14 @@ MSG_PAIR_REQ = 0x01
 MSG_INPUT_REPORT = 0x02
 MSG_PING = 0x03
 MSG_STYLE_UPDATE = 0x05
-MSG_PAIR_ACK = 0x81
-MSG_STATUS_EVENT = 0x82
-MSG_PONG = 0x83
-MSG_DISCONNECT_NOTICE = 0x84
 PAIR_MODE_QR = 0
 PAIR_MODE_RECONNECT = 2
 PAIR_FLAG_USER_INITIATED = 0x01
 STYLE_PS = 0
 STYLE_XBOX = 1
+MAX_PLAYERS = 4
+PAIRWISE_SWAPS = [(1, 2), (1, 3), (1, 4), (2, 3), (2, 4), (3, 4)]
+DPAD_CYCLE = [0x0001, 0x0009, 0x0008, 0x000A, 0x0002, 0x0006, 0x0004, 0x0005, 0]
 
 
 def hmac_tag16(key: bytes, body: bytes) -> bytes:
@@ -85,8 +87,6 @@ def encode_style(sid: int, ctrl_seq: int, style: int, s_key: bytes) -> bytes:
 
 
 class MinimalWsClient:
-    """Minimal RFC 6455 loopback WebSocket subscriber for dashboard load simulation."""
-
     def __init__(self, port: int):
         self.port = port
         self.sock = None
@@ -125,7 +125,6 @@ class MinimalWsClient:
                 data = self.sock.recv(65536)
                 if not data:
                     break
-                # Count text frame markers approximately for telemetry.
                 self.messages += data.count(b'"event":"state"')
             except socket.timeout:
                 continue
@@ -177,6 +176,7 @@ class SimClient:
         self.in_flight = {}
         self.rtts_ms = []
         self.reports_sent = 0
+        self.reports_dropped_sim = 0
         self.status_events = 0
 
     def _pair_with_ack(self, req: bytes, auth_key: bytes, c_nonce: bytes):
@@ -192,8 +192,7 @@ class SimClient:
                 if not hmac.compare_digest(hmac_tag16(auth_key, data[:104]), data[104:120]):
                     continue
                 status, slot, _eff_style, flags, sid = struct.unpack_from("<BBBBQ", data, 4)
-                echo = data[96:104]
-                if echo != c_nonce[:8]:
+                if data[96:104] != c_nonce[:8]:
                     continue
                 if status != 0:
                     raise RuntimeError(f"{self.name} pair status={status}")
@@ -228,9 +227,12 @@ class SimClient:
                               self.dev_id, c_nonce, self.name, self.dev_key)
         self._pair_with_ack(req, self.dev_key, c_nonce)
 
-    def send_report(self, buttons: int, lt: int, rt: int, lx: int, ly: int):
+    def send_report(self, buttons: int, lt: int, rt: int, lx: int, ly: int, rx: int, ry: int, drop_sim: bool = False):
         self.seq += 1
-        pkt = encode_input(self.session_id, self.seq, buttons, lt, rt, lx, ly, 0, 0, 0, self.session_key)
+        if drop_sim:
+            self.reports_dropped_sim += 1
+            return
+        pkt = encode_input(self.session_id, self.seq, buttons, lt, rt, lx, ly, rx, ry, 0, self.session_key)
         self.sock.sendto(pkt, ("127.0.0.1", self.udp_port))
         self.reports_sent += 1
 
@@ -271,15 +273,12 @@ class SimClient:
 def read_proc_sample(pid: int, prev_cpu, prev_time):
     with open(f"/proc/{pid}/stat", "r", encoding="utf-8") as f:
         stat = f.read().rsplit(")", 1)[1].split()
-    utime = int(stat[11])
-    stime = int(stat[12])
-    total_ticks = utime + stime
+    total_ticks = int(stat[11]) + int(stat[12])
     hz = os.sysconf(os.sysconf_names["SC_CLK_TCK"])
     now = time.monotonic()
     cpu_pct = 0.0
     if prev_cpu is not None and now > prev_time:
         cpu_pct = ((total_ticks - prev_cpu) / hz) / (now - prev_time) * 100.0
-
     rss_kib = 0
     threads = 0
     with open(f"/proc/{pid}/status", "r", encoding="utf-8") as f:
@@ -288,11 +287,10 @@ def read_proc_sample(pid: int, prev_cpu, prev_time):
                 rss_kib = int(line.split()[1])
             elif line.startswith("Threads:"):
                 threads = int(line.split()[1])
-    fd_count = len(os.listdir(f"/proc/{pid}/fd"))
     return {
         "rss_kib": rss_kib,
         "threads": threads,
-        "fds": fd_count,
+        "fds": len(os.listdir(f"/proc/{pid}/fd")),
         "cpu_pct": round(cpu_pct, 2),
     }, total_ticks, now
 
@@ -301,8 +299,37 @@ def pct(vals, p):
     if not vals:
         return 0.0
     s = sorted(vals)
-    idx = min(len(s) - 1, int(len(s) * p))
-    return round(s[idx], 3)
+    return round(s[min(len(s) - 1, int(len(s) * p))], 3)
+
+
+def write_markdown(report: dict, md_path: str):
+    lines = [
+        f"# DualPad v{report['version']} — {report['players']}-Player Simulated Soak Report",
+        "",
+        f"- **Result:** {'PASS' if report['passed'] else 'FAIL'}",
+        f"- **Duration:** {report['duration_secs_actual']} s (target {report['duration_secs_target']} s)",
+        f"- **Total input reports sent:** {report['reports_sent_total']:,} (simulated drops: {report['reports_dropped_sim']:,})",
+        f"- **Ping responses:** {report['pings_answered']:,} (median RTT {report['rtt_ms_median']} ms, p95 {report['rtt_ms_p95']} ms)",
+        f"- **WebSocket state messages:** {report['ws_state_messages_rx']:,}",
+        f"- **Memory (RSS KiB):** initial {report['rss_kib']['initial']:,} → final {report['rss_kib']['final']:,} (peak {report['rss_kib']['peak']:,}, growth {report['rss_kib']['growth']:+,})",
+        f"- **Open FDs:** initial {report['fds']['initial']} → final {report['fds']['final']} (delta {report['fds']['delta']:+d})",
+        f"- **Threads:** initial {report['threads']['initial']} → final {report['threads']['final']} (delta {report['threads']['delta']:+d})",
+        f"- **CPU %:** median {report['cpu_pct']['median']}%, max {report['cpu_pct']['max']}%",
+        "",
+        "## Exercised Cycles",
+        "",
+    ]
+    for k, v in report["cycles"].items():
+        lines.append(f"- `{k}`: {v}")
+    if report["failures"]:
+        lines += ["", "## Failures", ""] + [f"- {f}" for f in report["failures"]]
+    lines += [
+        "",
+        "> Simulated cloud soak test only. Does not validate physical Windows ViGEmBus, real Xbox/DS4 game recognition, or physical Wi-Fi RF conditions.",
+        "",
+    ]
+    with open(md_path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines))
 
 
 def main():
@@ -310,14 +337,18 @@ def main():
     ap.add_argument("--bin", default="pc/target/release/dualpad-pc")
     ap.add_argument("--duration-secs", type=int, default=1800)
     ap.add_argument("--sample-interval-secs", type=int, default=10)
+    ap.add_argument("--players", type=int, default=4)
     ap.add_argument("--report", default="soak-report.json")
+    ap.add_argument("--markdown-report", default="")
     args = ap.parse_args()
 
+    num_players = max(1, min(MAX_PLAYERS, args.players))
     bin_path = os.path.abspath(args.bin)
     if not os.path.isfile(bin_path):
         print(f"ERROR: Binary not found: {bin_path}", file=sys.stderr)
         sys.exit(1)
 
+    md_path = args.markdown_report or (os.path.splitext(args.report)[0] + ".md")
     http_port, udp_port, apk_port = 18459, 18460, 18461
     cfg_dir = tempfile.mkdtemp(prefix="dualpad-soak-")
     env = os.environ.copy()
@@ -331,15 +362,16 @@ def main():
 
     proc = subprocess.Popen([bin_path], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     ws = None
-    p1 = None
-    p2 = None
+    clients = []
     samples = []
-    cycles = {"swaps": 0, "style_toggles": 0, "stale_pauses": 0, "test_rumbles": 0, "reconnect_cycles": 0}
-    passed = False
+    cycles = {
+        "swaps": 0, "profile_switches": 0, "style_toggles": 0,
+        "stale_pauses": 0, "test_rumbles": 0, "reconnect_cycles": 0,
+    }
     failures = []
+    rng = random.Random(20261228)
 
     try:
-        # Wait for HTTP dashboard
         start_wait = time.monotonic()
         token = None
         while time.monotonic() - start_wait < 8.0:
@@ -357,83 +389,98 @@ def main():
         ws = MinimalWsClient(http_port)
         ws.start()
 
-        p1 = SimClient(udp_port, secrets.token_bytes(16), "SoakP1", 1, STYLE_XBOX)
-        p2 = SimClient(udp_port, secrets.token_bytes(16), "SoakP2", 2, STYLE_PS)
-        p1.pair_qr(http_port, token)
-        p2.pair_qr(http_port, token)
-        p1.sock.setblocking(False)
-        p2.sock.setblocking(False)
+        for i in range(num_players):
+            cli = SimClient(udp_port, secrets.token_bytes(16), f"SoakP{i+1}", i + 1, STYLE_XBOX if i % 2 == 0 else STYLE_PS)
+            cli.pair_qr(http_port, token)
+            cli.sock.setblocking(False)
+            clients.append(cli)
 
-        # Warm up 1 s before capturing baseline sample
         t_start = time.monotonic()
         for i in range(60):
-            p1.send_report(0x1000 if i % 2 else 0, 0, 128, 10000, -5000)
-            p2.send_report(0x2000 if i % 3 else 0, 64, 0, -10000, 5000)
-            p1.poll_rx()
-            p2.poll_rx()
+            for idx, cli in enumerate(clients):
+                cli.send_report(0x1000 if (i + idx) % 2 else 0, i * 4, 255 - i * 4, 10000, -5000, -4000, 6000)
+                cli.poll_rx()
             time.sleep(1.0 / 60.0)
 
         baseline, prev_cpu, prev_time = read_proc_sample(proc.pid, None, None)
         samples.append({"t_sec": 0, **baseline})
 
-        cycle_interval = 120 if args.duration_secs >= 240 else max(15, args.duration_secs // 3)
+        cycle_interval = 120 if args.duration_secs >= 240 else max(25, args.duration_secs // 2)
         next_sample = time.monotonic() + args.sample_interval_secs
         next_ping = time.monotonic() + 1.0
         next_cycle = time.monotonic() + cycle_interval
         end_at = time.monotonic() + args.duration_secs
         frame = 0
+        swap_idx = 0
+        profile_cycle = ["default", "pes-compat", "keyboard-4p", "fighting-arcade", "blur-racing"]
 
         while time.monotonic() < end_at:
             if proc.poll() is not None:
                 raise RuntimeError(f"dualpad-pc exited unexpectedly with code {proc.returncode}")
             now = time.monotonic()
             frame += 1
-            btn1 = 0x1000 if (frame // 10) % 2 == 0 else 0
-            btn2 = 0x4000 if (frame // 15) % 2 == 0 else 0
-            lx1 = ((frame * 977) % 60000) - 30000
-            ly2 = ((frame * 613) % 60000) - 30000
-            p1.send_report(btn1, frame % 255, 255 - (frame % 255), lx1, 0)
-            p2.send_report(btn2, 0, frame % 255, 0, ly2)
-            p1.poll_rx()
-            p2.poll_rx()
+            for idx, cli in enumerate(clients):
+                dpad = DPAD_CYCLE[(frame // 8 + idx) % len(DPAD_CYCLE)]
+                turbo_bit = 0x1000 if ((frame // (4 + idx)) % 2 == 0) else 0
+                lt = (frame * (3 + idx)) % 256
+                rt = (255 - frame * (2 + idx)) % 256
+                lx = ((frame * (719 + idx * 113)) % 60000) - 30000
+                ly = ((frame * (521 + idx * 97)) % 60000) - 30000
+                rx = ((frame * (389 + idx * 61)) % 60000) - 30000
+                ry = ((frame * (277 + idx * 43)) % 60000) - 30000
+                # Simulate ~1% transient packet loss
+                drop_sim = rng.random() < 0.01
+                cli.send_report(dpad | turbo_bit, lt, rt, lx, ly, rx, ry, drop_sim=drop_sim)
+                cli.poll_rx()
 
             if now >= next_ping:
-                p1.send_ping()
-                p2.send_ping()
+                for cli in clients:
+                    cli.send_ping()
                 next_ping = now + 1.0
 
             if now >= next_cycle:
                 next_cycle = now + cycle_interval
-                # Swap P1 <-> P2
-                http_json(http_port, "POST", "/api/swap", token, {})
+                # Cycle through all 6 pairwise swaps for 4 players
+                if num_players >= 4:
+                    a, b = PAIRWISE_SWAPS[swap_idx % len(PAIRWISE_SWAPS)]
+                else:
+                    a, b = 1, min(num_players, 2)
+                swap_idx += 1
+                http_json(http_port, "POST", "/api/swap", token, {"from": a, "to": b})
                 cycles["swaps"] += 1
-                # Toggle style on both phones
-                p1.toggle_style()
-                p2.toggle_style()
-                cycles["style_toggles"] += 2
-                # Trigger bounded test vibration on P1
+
+                # Switch profile
+                prof_id = profile_cycle[swap_idx % len(profile_cycle)]
+                http_json(http_port, "POST", "/api/profiles/apply", token, {"id": prof_id})
+                cycles["profile_switches"] += 1
+
+                # Toggle styles & bounded test rumble
+                for cli in clients:
+                    cli.toggle_style()
+                cycles["style_toggles"] += len(clients)
                 http_json(http_port, "POST", "/api/players/1/rumble", token, {})
                 cycles["test_rumbles"] += 1
-                # Brief 450 ms stale-input recovery check on P1 while P2 keeps running
+
+                # 450 ms stale-input pause on P1 while P2..P4 stay live
                 pause_end = time.monotonic() + 0.45
                 while time.monotonic() < pause_end:
-                    p2.send_report(0x2000, 0, 0, 5000, 5000)
-                    p1.poll_rx()
-                    p2.poll_rx()
+                    for cli in clients[1:]:
+                        cli.send_report(0x2000, 0, 128, 4000, -4000, 0, 0)
+                    for cli in clients:
+                        cli.poll_rx()
                     time.sleep(1.0 / 60.0)
                 cycles["stale_pauses"] += 1
-                # Manual disconnect + intentional user reconnect cycle on slot 1
+
+                # Manual disconnect & intentional user reconnect of slot 1 (well under 10/min rate limit)
                 http_json(http_port, "POST", "/api/players/1/disconnect", token, {})
                 time.sleep(0.1)
                 info_mid = http_json(http_port, "GET", "/api/info")
                 online_ids = {p["deviceId"] for p in info_mid["players"] if p["connected"]}
-                p1.sock.settimeout(0.05)
-                p2.sock.settimeout(0.05)
-                for cli in (p1, p2):
+                for cli in clients:
                     if cli.dev_id.hex() not in online_ids:
+                        cli.sock.settimeout(0.05)
                         cli.reconnect(user_initiated=True)
-                p1.sock.setblocking(False)
-                p2.sock.setblocking(False)
+                        cli.sock.setblocking(False)
                 cycles["reconnect_cycles"] += 1
 
             if now >= next_sample:
@@ -441,19 +488,16 @@ def main():
                 samples.append({"t_sec": round(now - t_start, 1), **s})
                 next_sample = now + args.sample_interval_secs
 
-            # Sleep to target ~60 Hz loop without busy-spinning
             sleep_for = (1.0 / 60.0) - (time.monotonic() - now)
             if sleep_for > 0:
                 time.sleep(sleep_for)
 
-        # Final disconnect check
-        http_json(http_port, "POST", "/api/players/1/disconnect", token, {})
-        http_json(http_port, "POST", "/api/players/2/disconnect", token, {})
-        time.sleep(0.2)
+        http_json(http_port, "POST", "/api/players/disconnect-all", token, {})
+        time.sleep(0.25)
         info = http_json(http_port, "GET", "/api/info")
         stuck = [p["slot"] for p in info["players"] if p["connected"]]
         if stuck:
-            failures.append(f"Stuck connected slots after final disconnect: {stuck}")
+            failures.append(f"Stuck connected slots after disconnect-all: {stuck}")
 
         final_sample, _, _ = read_proc_sample(proc.pid, prev_cpu, prev_time)
         samples.append({"t_sec": round(time.monotonic() - t_start, 1), **final_sample})
@@ -462,38 +506,40 @@ def main():
         cpu_vals = [s["cpu_pct"] for s in samples[1:]] or [0.0]
         fd_vals = [s["fds"] for s in samples]
         th_vals = [s["threads"] for s in samples]
-        all_rtts = p1.rtts_ms + p2.rtts_ms
+        all_rtts = [r for cli in clients for r in cli.rtts_ms]
+        total_sent = sum(cli.reports_sent for cli in clients)
+        total_dropped = sum(cli.reports_dropped_sim for cli in clients)
 
-        rss_growth_kib = final_sample["rss_kib"] - baseline["rss_kib"]
+        rss_growth = final_sample["rss_kib"] - baseline["rss_kib"]
         fd_delta = final_sample["fds"] - baseline["fds"]
         th_delta = final_sample["threads"] - baseline["threads"]
 
-        if rss_growth_kib >= 32768:
-            failures.append(f"RSS grew {rss_growth_kib} KiB (>= 32768 KiB limit)")
-        if fd_delta > 16:
-            failures.append(f"Open FD delta {fd_delta} (> 16 limit)")
-        if th_delta > 8:
-            failures.append(f"Thread delta {th_delta} (> 8 limit)")
-        if len(all_rtts) == 0:
+        if rss_growth >= 49152:
+            failures.append(f"RSS grew {rss_growth} KiB (>= 49152 KiB limit)")
+        if fd_delta > 24:
+            failures.append(f"Open FD delta {fd_delta} (> 24 limit)")
+        if th_delta > 12:
+            failures.append(f"Thread delta {th_delta} (> 12 limit)")
+        if not all_rtts:
             failures.append("No RTT ping responses recorded")
 
-        passed = len(failures) == 0
         report = {
             "version": info.get("version"),
+            "players": num_players,
             "duration_secs_target": args.duration_secs,
             "duration_secs_actual": round(time.monotonic() - t_start, 2),
-            "passed": passed,
+            "passed": len(failures) == 0,
             "failures": failures,
-            "reports_sent_total": p1.reports_sent + p2.reports_sent,
-            "reports_sent_p1": p1.reports_sent,
-            "reports_sent_p2": p2.reports_sent,
+            "reports_sent_total": total_sent,
+            "reports_dropped_sim": total_dropped,
+            "reports_per_player": {f"p{i+1}": cli.reports_sent for i, cli in enumerate(clients)},
             "pings_answered": len(all_rtts),
             "rtt_ms_median": round(statistics.median(all_rtts), 3) if all_rtts else 0.0,
             "rtt_ms_p95": pct(all_rtts, 0.95),
-            "status_events_rx": p1.status_events + p2.status_events,
+            "status_events_rx": sum(cli.status_events for cli in clients),
             "ws_state_messages_rx": ws.messages if ws else 0,
             "cycles": cycles,
-            "rss_kib": {"initial": baseline["rss_kib"], "final": final_sample["rss_kib"], "peak": max(rss_vals), "growth": rss_growth_kib},
+            "rss_kib": {"initial": baseline["rss_kib"], "final": final_sample["rss_kib"], "peak": max(rss_vals), "growth": rss_growth},
             "fds": {"initial": baseline["fds"], "final": final_sample["fds"], "peak": max(fd_vals), "delta": fd_delta},
             "threads": {"initial": baseline["threads"], "final": final_sample["threads"], "peak": max(th_vals), "delta": th_delta},
             "cpu_pct": {"median": round(statistics.median(cpu_vals), 2), "max": round(max(cpu_vals), 2)},
@@ -502,22 +548,20 @@ def main():
         }
         with open(args.report, "w", encoding="utf-8") as f:
             json.dump(report, f, indent=2)
+        write_markdown(report, md_path)
         print(json.dumps({k: v for k, v in report.items() if k != "samples_tail"}, indent=2))
-        if not passed:
+        if not report["passed"]:
             sys.exit(1)
     finally:
         if ws:
             ws.close()
-        if p1:
-            p1.close()
-        if p2:
-            p2.close()
+        for cli in clients:
+            cli.close()
         proc.terminate()
         try:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
-        import shutil
         shutil.rmtree(cfg_dir, ignore_errors=True)
 
 

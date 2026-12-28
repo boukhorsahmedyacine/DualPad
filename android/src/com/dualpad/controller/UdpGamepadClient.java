@@ -773,7 +773,7 @@ public class UdpGamepadClient {
             return "Requested player slot is already occupied";
         }
         if (status == ProtocolV11.STATUS_ERR_SLOTS_FULL) {
-            return "Both player slots are occupied";
+            return "All 4 player ports are occupied";
         }
         if (status == ProtocolV11.STATUS_ERR_INVALID_INVITE) {
             return "QR invite expired or already used — generate a new QR";

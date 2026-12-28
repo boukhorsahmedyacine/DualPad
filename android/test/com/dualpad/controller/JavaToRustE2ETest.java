@@ -674,4 +674,95 @@ public class JavaToRustE2ETest {
             c2.stop();
         }
     }
+
+    @Test
+    public void fourSimultaneousPlayersAllSixSwapsProfilesAndImpairmentMatrix() throws Exception {
+        UdpImpairmentProxy[] proxies = new UdpImpairmentProxy[4];
+        try (ServerHarness srv = new ServerHarness()) {
+            RecordingListener[] ls = new RecordingListener[4];
+            UdpGamepadClient[] cs = new UdpGamepadClient[4];
+            for (int i = 0; i < 4; i++) {
+                proxies[i] = new UdpImpairmentProxy(srv.udpPort, 2026L + i);
+                ProtocolV11.ConnectionConfig raw = ProtocolV11.ConnectionConfig.parseQrUri(srv.createQrUri(i + 1));
+                ProtocolV11.ConnectionConfig viaProxy = new ProtocolV11.ConnectionConfig(
+                        raw.pairMode, "127.0.0.1", proxies[i].port(), raw.prefSlot, raw.inviteId, raw.secretKey, null);
+                ls[i] = new RecordingListener();
+                cs[i] = new UdpGamepadClient(viaProxy, (i % 2 == 0) ? ProtocolV11.STYLE_XBOX : ProtocolV11.STYLE_PS,
+                        devId(0xA0 + i), "E2E4P_" + (i + 1), null, ls[i]);
+                cs[i].start();
+            }
+            assertTrue("All 4 Java clients must connect", waitUntil(6000, () ->
+                    cs[0].isConnected() && cs[1].isConnected() && cs[2].isConnected() && cs[3].isConnected()));
+
+            // 5th player must be rejected cleanly with SLOT_OCCUPIED (STATUS_ERR_SLOTS_FULL)
+            ProtocolV11.ConnectionConfig cfg5 = ProtocolV11.ConnectionConfig.parseQrUri(srv.createQrUri(0));
+            RecordingListener l5 = new RecordingListener();
+            UdpGamepadClient c5 = new UdpGamepadClient(cfg5, ProtocolV11.STYLE_PS, devId(0xB5), "FifthPhone", null, l5);
+            c5.start();
+            assertTrue("5th phone must be rejected with SLOT_OCCUPIED", waitUntil(4000, () ->
+                    l5.state.get() == UdpGamepadClient.ConnState.SLOT_OCCUPIED));
+            c5.stop();
+
+            // Verify all 6 pairwise swaps propagate assigned slots back to real Java clients
+            int[][] swaps = {{1, 2}, {1, 3}, {1, 4}, {2, 3}, {2, 4}, {3, 4}};
+            int[] slotOwner = {-1, 0, 1, 2, 3}; // slotOwner[slot] = client index
+            for (int[] pair : swaps) {
+                int a = pair[0], b = pair[1];
+                srv.postJson("/api/swap", "{\"from\":" + a + ",\"to\":" + b + "}");
+                int tmp = slotOwner[a];
+                slotOwner[a] = slotOwner[b];
+                slotOwner[b] = tmp;
+                final int ca = slotOwner[a], cb = slotOwner[b];
+                assertTrue("Swap (" + a + "," + b + ") did not notify Java clients",
+                        waitUntil(3000, () -> ls[ca].slot.get() == a && ls[cb].slot.get() == b));
+            }
+
+            // Switch game profiles while all 4 clients stream analog triggers, right stick, and 8-way D-pad
+            srv.postJson("/api/profiles/apply", "{\"id\":\"pes-compat\"}");
+            srv.postJson("/api/profiles/apply", "{\"id\":\"keyboard-4p\"}");
+            double[] lossMatrix = {0.0, 0.01, 0.05, 0.10, 0.20};
+            for (int phase = 0; phase < lossMatrix.length; phase++) {
+                for (UdpImpairmentProxy px : proxies) {
+                    px.lossRate = lossMatrix[phase];
+                    px.dupRate = (phase >= 2) ? 0.05 : 0.0;
+                    px.jitterMaxMs = (phase >= 2) ? 18 : 0;
+                }
+                for (int f = 0; f < 10; f++) {
+                    for (int i = 0; i < 4; i++) {
+                        int btns = ((f % 2 == 0) ? 0x1000 : 0) | 0x0009; // A + D-pad Up+Right
+                        cs[i].sendReport(btns, f * 25, 255 - f * 25,
+                                (short) (f * 2000), (short) -8000, (short) 16000, (short) (f * -1500));
+                    }
+                    Thread.sleep(15);
+                }
+            }
+            // Clear impairment and verify all 4 players recover cleanly to neutral
+            for (UdpImpairmentProxy px : proxies) {
+                px.lossRate = 0.0;
+                px.dupRate = 0.0;
+                px.jitterMaxMs = 0;
+            }
+            for (int i = 0; i < 4; i++) {
+                cs[i].sendReport(0, 0, 0, (short) 0, (short) 0, (short) 0, (short) 0);
+            }
+            assertTrue("All 4 players must still be connected after impairment matrix",
+                    waitUntil(3000, () ->
+                            cs[0].isConnected() && cs[1].isConnected() && cs[2].isConnected() && cs[3].isConnected()));
+
+            srv.postJson("/api/players/disconnect-all", "{}");
+            assertTrue("All 4 players must transition to MANUALLY_DISCONNECTED",
+                    waitUntil(4000, () ->
+                            ls[0].state.get() == UdpGamepadClient.ConnState.MANUALLY_DISCONNECTED
+                                    && ls[1].state.get() == UdpGamepadClient.ConnState.MANUALLY_DISCONNECTED
+                                    && ls[2].state.get() == UdpGamepadClient.ConnState.MANUALLY_DISCONNECTED
+                                    && ls[3].state.get() == UdpGamepadClient.ConnState.MANUALLY_DISCONNECTED));
+            for (UdpGamepadClient c : cs) {
+                c.stop();
+            }
+        } finally {
+            for (UdpImpairmentProxy px : proxies) {
+                if (px != null) px.close();
+            }
+        }
+    }
 }
