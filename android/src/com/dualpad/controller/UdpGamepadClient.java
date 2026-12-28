@@ -476,8 +476,10 @@ public class UdpGamepadClient {
         int pairFlags = (mode == ProtocolV11.PAIR_MODE_RECONNECT && reconnectUserInitiated)
                 ? ProtocolV11.PAIR_FLAG_USER_INITIATED : 0;
         long invId = (mode == ProtocolV11.PAIR_MODE_QR) ? initialConfig.inviteId : 0L;
+        // Reconnect uses Auto (0) so a player swapped from P1 to P2 can reconnect while P1 is occupied.
+        int reqPrefSlot = (mode == ProtocolV11.PAIR_MODE_RECONNECT) ? 0 : initialConfig.prefSlot;
         byte[] req = ProtocolV11.encodePairReq(
-                mode, initialConfig.prefSlot, initialStyle, pairFlags, invId,
+                mode, reqPrefSlot, initialStyle, pairFlags, invId,
                 deviceId, nonce, deviceName, key
         );
         scheduler.enqueuePriorityPacket(req);

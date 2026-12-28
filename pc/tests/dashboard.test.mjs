@@ -136,7 +136,7 @@ test('live admin server enforces CSRF, Host, Origin, validation, QR invite, and 
     });
     assert.equal(okDz.status, 200);
     const info = await (await fetch(`http://127.0.0.1:${httpPort}/api/info`)).json();
-    assert.equal(info.version, '1.1.0');
+    assert.equal(info.version, '1.1.0-beta.1');
     assert.equal(info.vigemAvailable, false);
     assert.ok(Math.abs(info.players[0].settings.deadzone - 0.25) < 0.001);
 
@@ -170,7 +170,7 @@ test('live admin server enforces CSRF, Host, Origin, validation, QR invite, and 
     });
     ws.close();
     assert.equal(wsMsg.event, 'state');
-    assert.equal(wsMsg.payload.version, '1.1.0');
+    assert.equal(wsMsg.payload.version, '1.1.0-beta.1');
   } finally {
     proc.kill('SIGTERM');
     await new Promise(r => proc.once('exit', r));
@@ -178,11 +178,11 @@ test('live admin server enforces CSRF, Host, Origin, validation, QR invite, and 
   }
 });
 
-test('extracted DualPad-v1.1.0 layout discovers DualPad.apk without DUALPAD_APK_PATH and serves matching QR & SHA-256', async () => {
+test('extracted DualPad-v1.1.0-beta.1 layout discovers DualPad.apk without DUALPAD_APK_PATH and serves matching QR & SHA-256', async () => {
   assert.ok(fs.existsSync(BIN), `Binary not built at ${BIN}`);
   const { createHash } = await import('node:crypto');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dualpad-pkg-'));
-  const pkgDir = path.join(root, 'DualPad-v1.1.0');
+  const pkgDir = path.join(root, 'DualPad-v1.1.0-beta.1');
   const winDir = path.join(pkgDir, 'windows');
   const androidDir = path.join(pkgDir, 'android');
   const cfgDir = path.join(root, 'cfg');

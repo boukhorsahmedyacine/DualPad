@@ -2,6 +2,26 @@
 
 All notable changes to DualPad are documented in this file.
 
+## [1.1.0-beta.1] — 2026-12-28 (Public Beta & Cloud-First Validation)
+
+### Added
+- **End-to-end Java-to-Rust Protocol v1.1 tests** (`android/test/com/dualpad/controller/JavaToRustE2ETest.java`) spawning live `dualpad-pc`, driving real `UdpGamepadClient` instances over UDP, and injecting seeded packet loss, duplication, jitter/reordering, blackout outages, and targeted `DISCONNECT_NOTICE` drops.
+- **Headless Chromium Playwright dashboard E2E** (`scripts/playwright_dashboard_test.py`) validating CSP-safe UI interactions, deadzone reload persistence, Keyboard Customizer (`Delete` + `Unbind` + preserved `outputMode`), QR `<img>` rendering, live WebSocket manual approval & button highlight, browser `Disconnect` persistence, and APK Share download SHA-256 verification.
+- **Two-player soak test & resource monitor** (`scripts/soak_test.py` + `.github/workflows/soak.yml`) running 60 Hz dual HMAC-SHA256 controllers, matched pings, RFC 6455 WS subscriber, periodic swaps/style toggles/stale pauses/test vibration/manual disconnect+reconnect cycles, and `/proc/<pid>` RSS/FD/thread/CPU telemetry.
+- **Android API 34 KVM emulator E2E workflow** (`.github/workflows/cloud-validation.yml` + `scripts/android-emulator-e2e.sh`) exercising APK install, `uiautomator` manual pairing against `10.0.2.2`, live touch reports, HOME pause, resume reconnect, 12 s manual disconnect persistence, and crash/ANR logcat checks.
+- **Stress & regression Rust suite** (`pc/tests/stress_and_regression.rs`): 50-cycle connect/disconnect/swap stress, mock ViGEmBus failure/recovery lifecycle, and unified v1.1 regression checks.
+- **Windows keyboard scan-code tests** (`pc/src/keyboard.rs` `#[cfg(windows)]` `build_win_input`) validating `MapVirtualKeyW`, `KEYEVENTF_EXTENDEDKEY` on down & up for Arrow/Numpad/Enter/Ctrl/Alt/Nav/NumpadDivide, and `SendInput` error reporting.
+- **Windows clean-extract CI job** (`windows-clean-extract-verify` in `.github/workflows/ci.yml`) verifying `DualPad-v1.1.0-beta.1.zip` checksum, extracting into a path containing spaces, verifying `SHA256SUMS.txt`, launching `start.bat` without Rust on `PATH`, and downloading `DualPad.apk` with matching SHA-256.
+- **Public beta docs & templates**: `docs/INSTALL-BETA.md`, `docs/RELEASE-NOTES-v1.1.0-beta.1.md`, and `.github/ISSUE_TEMPLATE/{bug_report.yml,hardware_compatibility.yml,config.yml}`.
+
+### Changed
+- Bumped pre-release beta version to `1.1.0-beta.1` (`pc/Cargo.toml`, `AndroidManifest.xml` keeping `package="com.dualpad.controller"` and `versionCode="2"`, `MainActivity.java`, `scripts/build-apk.sh`, `build-apk.ps1`, `scripts/package-dist.sh`, and CI/release workflows).
+- `scripts/package-dist.sh` now builds `dist/DualPad-v1.1.0-beta.1.zip` + `.sha256` by default alongside the extracted bundle and separate `dist/unsigned/DualPad-v1.1.0-beta.1-unsigned.apk`.
+- Added accessibility/UI test `contentDescription` labels on `MainActivity` controls.
+
+### Fixed
+- **Swapped-player reconnect slot bug** (caught by `JavaToRustE2ETest`): `UdpGamepadClient.initiatePairingLocked()` now sends `prefSlot = 0` (`Auto`) on `PAIR_MODE_RECONNECT` instead of `initialConfig.prefSlot`, preventing a device originally paired as Player 1 and swapped to Player 2 from failing to reconnect with `STATUS_ERR_SLOT_OCCUPIED` while Player 2 occupies Player 1.
+
 ## [1.1.0] — 2026-12-26 ("Stability & Security Update")
 
 ### Security

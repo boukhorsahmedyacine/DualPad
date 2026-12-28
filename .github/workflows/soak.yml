@@ -1,0 +1,49 @@
+name: Two-Player Soak Test (30 min)
+
+on:
+  workflow_dispatch:
+    inputs:
+      duration_secs:
+        description: "Soak duration in seconds (default 1800 = 30 minutes)"
+        required: false
+        default: "1800"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  soak-30min:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build dualpad-pc release binary
+        working-directory: pc
+        run: cargo build --release --locked
+      - name: Run two-player simulated soak test & resource monitor
+        run: |
+          DUR="${{ inputs.duration_secs || '1800' }}"
+          python3 scripts/soak_test.py \
+            --bin pc/target/release/dualpad-pc \
+            --duration-secs "$DUR" \
+            --sample-interval-secs 10 \
+            --report soak-30min-report.json
+      - name: Write summary to job summary
+        if: always()
+        run: |
+          if [[ -f soak-30min-report.json ]]; then
+            {
+              echo "## DualPad Two-Player Soak Test Report"
+              echo '```json'
+              cat soak-30min-report.json
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: soak-30min-report
+          path: soak-30min-report.json
+          if-no-files-found: error

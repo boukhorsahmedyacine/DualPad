@@ -1,0 +1,61 @@
+name: Bug Report
+description: Report a crash, connection failure, stuck input, or security issue in DualPad.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping test DualPad! Please include exact versions and steps to reproduce.
+  - type: input
+    id: version
+    attributes:
+      label: DualPad Version
+      placeholder: "e.g. v1.1.0-beta.1 (PC & Android)"
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected Component
+      options:
+        - Windows PC Hub (dualpad-pc.exe)
+        - Android App (DualPad.apk)
+        - Dashboard (http://127.0.0.1:3459)
+        - ViGEmBus / Xbox 360 Mode
+        - Keyboard Emulation Mode
+        - QR / Manual Pairing & Reconnect
+        - APK Wi-Fi Sharing
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: os_info
+    attributes:
+      label: Windows & Android Versions
+      placeholder: "e.g. Windows 11 23H2 / Android 14 (Pixel 7)"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Start DualPad PC Hub via windows/start.bat
+        2. Pair phone via QR / 6-digit manual code
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs Actual Behavior
+      placeholder: Describe what you expected and what actually happened.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Console Output / Error Banner (optional)
+      description: Redact any local IP addresses or secrets if sharing publicly.
+      render: text

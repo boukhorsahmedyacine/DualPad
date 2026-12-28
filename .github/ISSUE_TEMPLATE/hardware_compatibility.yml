@@ -1,0 +1,76 @@
+name: Hardware Compatibility Report
+description: Share real Windows, ViGEmBus, Android device, and Wi-Fi gameplay results for DualPad v1.1.0-beta.1.
+title: "[Compat]: "
+labels: ["compatibility", "beta-feedback"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Automated cloud validation cannot replace real Windows + ViGEmBus + Android hardware testing. Your report helps confirm compatibility before v1.1.0 GA!
+  - type: input
+    id: dualpad_version
+    attributes:
+      label: DualPad Version
+      value: "v1.1.0-beta.1"
+    validations:
+      required: true
+  - type: input
+    id: windows_os
+    attributes:
+      label: Windows OS & Build
+      placeholder: "e.g. Windows 11 24H2 (x64)"
+    validations:
+      required: true
+  - type: input
+    id: vigembus_version
+    attributes:
+      label: ViGEmBus Driver Version
+      placeholder: "e.g. 1.22.0 (or Not installed)"
+    validations:
+      required: true
+  - type: input
+    id: android_devices
+    attributes:
+      label: Android Device(s) & OS Version(s)
+      placeholder: "e.g. P1: Samsung S23 (Android 14), P2: Redmi Note 12 (Android 13)"
+    validations:
+      required: true
+  - type: input
+    id: wifi
+    attributes:
+      label: Wi-Fi Band / Router Setup
+      placeholder: "e.g. 5 GHz Wi-Fi 6, PC on Ethernet"
+    validations:
+      required: true
+  - type: checkboxes
+    id: modes
+    attributes:
+      label: Output Modes Tested
+      options:
+        - label: Xbox 360 Mode (ViGEmBus)
+        - label: Keyboard Mode (WASD / Arrows+Numpad / Custom)
+        - label: Mixed (P1 Xbox + P2 Keyboard)
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Features Verified Working
+      options:
+        - label: QR pairing (single & dual phone)
+        - label: 6-digit manual pairing + dashboard approval
+        - label: Two simultaneous controllers
+        - label: Swap P1 <-> P2 (stays swapped during gameplay)
+        - label: Dashboard manual Disconnect stays disconnected
+        - label: Temporary Wi-Fi drop reconnects automatically
+        - label: Sustained game rumble (no 4 s cutoff / clean stop)
+        - label: 8-way D-Pad diagonals & rolling
+        - label: Multi-touch button combos
+        - label: Gyro steering + reverse landscape flip + CAL
+        - label: Extended keyboard keys (Arrows vs Numpad, Delete, NumpadEnter) with Num Lock ON & OFF
+        - label: Zero ghost controllers left in joy.cpl after exit
+  - type: textarea
+    id: games
+    attributes:
+      label: Games Tested & Notes
+      placeholder: "e.g. Blur (2P split-screen), FIFA / PES, Street Fighter / Tekken — report latency feel, jitter, or any glitches."
+    validations:
+      required: true

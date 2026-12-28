@@ -1,8 +1,8 @@
-# DualPad v1.1.0 Testing & Benchmarks
+# DualPad v1.1.0-beta.1 Testing & Benchmarks
 
 ## 1. Automated Test Suite
 
-All automated tests run on Linux (`ubuntu-24.04`) without physical Windows drivers or Android devices.
+All automated suites below run without physical Windows drivers or physical Android devices.
 
 ### Rust PC Hub (`pc/`)
 ```bash
@@ -14,18 +14,18 @@ cargo build --locked
 cargo build --release --locked
 ```
 
-Observed results:
+Observed results (`v1.1.0-beta.1`):
 - `cargo fmt --check`: **PASS**
 - `cargo clippy --locked --all-targets -- -D warnings` (Linux & `x86_64-pc-windows-gnu`): **PASS** (0 warnings)
-- Rust unit tests (`src/lib.rs`): **31 passed, 0 failed** (0.08 s)
+- Rust unit tests (`src/lib.rs`): **31 passed, 0 failed** on Linux (0.09 s); **+2 `#[cfg(windows)]` keyboard tests** run on Windows CI (`windows_map_virtual_key_and_extended_flags_are_distinct`, `windows_send_input_executes_without_panic_and_reports_result`)
   - Scaled radial deadzones (center, boundary smoothness, ±32767/-32768 extremes, diagonals, circular sweep isotropy, clamping)
-  - Config validation, legacy migration (preserving original file, omitting `l3`/`r3`), corrupt JSON backup/recovery, corrupt/invalid legacy notice, `resolve_apk_path_from()` discovering `DualPad-v1.1.0/windows/dualpad-pc.exe` → `../android/DualPad.apk` without `DUALPAD_APK_PATH` while never auto-selecting `*unsigned*.apk`
-  - Keyboard extended keys & Arrow/Numpad/`NumpadEnter` distinction, preset validity & zero P2 collision, shared ref-counted ownership, partial `SendInput` failure accounting
+  - Config validation, legacy migration (preserving original file, omitting `l3`/`r3`), corrupt JSON backup/recovery, corrupt/invalid legacy notice, `resolve_apk_path_from()` discovering `DualPad-v1.1.0-beta.1/windows/dualpad-pc.exe` → `../android/DualPad.apk` without `DUALPAD_APK_PATH` while never auto-selecting `*unsigned*.apk`
+  - Keyboard extended keys & Arrow/Numpad/`NumpadEnter` distinction, preset validity & zero P2 collision, shared ref-counted ownership, partial `SendInput` failure accounting, and Windows-only `build_win_input` (`MapVirtualKeyW` + `KEYEVENTF_EXTENDEDKEY` down/up) + `SendInput` error reporting
   - Network RFC1918 `172.16/12` accuracy, adapter scoring, QR SVG validation
   - Protocol v1.1 golden vectors byte-for-byte match (`docs/fixtures/protocol_v1_1_vectors.json`), tampered MAC, malformed length, and legacy v1.0 detection
   - ViGEmBus `MockVigemManager`, `UnsupportedVigemManager`, and **8 deterministic delayed-worker `QueuedVigemManager` tests** (rapid press/release, 5x quick taps, simultaneous button/trigger combos, analog coalescing during digital transitions, player swap discarding old-generation reports, disconnect preempting queued gameplay reports, queue overflow recovery, shutdown preemption)
   - Session single-use QR invite reuse rejection, legacy warning flag, invalid patch rejection
-- Rust integration tests (`tests/integration_v1_1.rs`): **17 passed, 0 failed** (4.73 s)
+- Rust integration tests (`tests/integration_v1_1.rs`): **17 passed, 0 failed** (4.63 s)
   - Two independent players, third-device occupied-slot rejection, forced-slot P1 ↔ P2 swap, duplicate/out-of-order rejection, clean disconnect, persistent manual dashboard disconnect (background ping cannot recreate session)
   - Pings never keeping stale input alive, watchdog neutralizing Xbox report + sending stop-rumble `STATUS_EVENT` (`0x82`, `style=0xFF`), phone `STYLE_UPDATE` sync
   - Manual 6-digit pairing → pending approval → PC approve → device key unwrap → Forget Device revokes active session & blocks reconnect
@@ -38,6 +38,10 @@ Observed results:
   - Admin `Host` & CSRF rejection, isolated APK listener blocking `/api/info`, gating download when disabled, serving APK when enabled
   - OS-thread rumble callback delivering signed `STATUS_EVENT` (`large=200, small=150, style=0xFF`) without overwriting Xbox style
   - Two-player host-processing & loopback RTT benchmark
+- Rust stress & regression suite (`tests/stress_and_regression.rs`): **3 passed, 0 failed** (0.08 s)
+  - Mock ViGEmBus startup unavailability, runtime plug failure + recovery, mid-gameplay submit failure clearing active rumble + recovery
+  - 50-cycle rapid connect/disconnect/swap stress with intruder probes & rumble leaving zero ghost virtual controllers
+  - Unified v1.1 regression suite (legacy v1.0 rejection, shared keyboard refcount, stale input recovery unaffected by pings, persistent manual disconnect)
 
 ### Android Pure-Java Unit Tests (`android/`)
 ```bash
@@ -57,16 +61,41 @@ javac --release 11 -encoding UTF-8 \
 java -cp "build/test:/usr/share/java/junit4.jar:/usr/share/java/hamcrest-core.jar" \
   org.junit.runner.JUnitCore com.dualpad.controller.DualPadUnitTests
 ```
-Observed results: **14 passed, 0 failed** (0.137 s). Verified:
+Observed results: **14 passed, 0 failed** (0.135 s). Verified:
 - Byte-for-byte cross-language agreement with Python/Rust golden protocol vectors, QR & manual validation, 8-way D-Pad cardinals/diagonals/deadzone, ref-counted multi-touch & toggle reset, reverse-landscape motion steering & calibration, and `TxScheduler` digital-tap preservation with analog coalescing.
-- `UdpGamepadClient` pause/resume state machine (`PAUSED` invalidates credentials and resumes with fresh reconnect + neutral report; initial `onResume()` during QR pairing does not clobber active invite; `PAIR_MODE_RECONNECT` uses `deviceKey` and sets `PAIR_FLAG_USER_INITIATED`; lost disconnect notices → stale auto-reconnect (`flags=0`) → unsigned `ErrManualDisconnect` rejected → signed `ErrManualDisconnect` enters `MANUALLY_DISCONNECTED` until `manualReconnect()`; forgotten devices stay `AUTH_FAILED` across pause/resume/manual reconnect; rapid pause/resume & delayed old-session `PAIR_ACK`/`DISCONNECT_NOTICE` cannot corrupt state; deterministic fake `NanoClock` checks for `TxScheduler.poll`, 33 ms refresh, 1200 ms ping + RTT, 8000 ms stale session timeout, and 1 s → 2 s → 4 s reconnect backoff).
+- `UdpGamepadClient` pause/resume state machine (`PAUSED` invalidates credentials and resumes with fresh reconnect + neutral report; initial `onResume()` during QR pairing does not clobber active invite; `PAIR_MODE_RECONNECT` uses `deviceKey`, sends `prefSlot=0` (`Auto`) after swaps, and sets `PAIR_FLAG_USER_INITIATED`; lost disconnect notices → stale auto-reconnect (`flags=0`) → unsigned `ErrManualDisconnect` rejected → signed `ErrManualDisconnect` enters `MANUALLY_DISCONNECTED` until `manualReconnect()`; forgotten devices stay `AUTH_FAILED` across pause/resume/manual reconnect; rapid pause/resume & delayed old-session `PAIR_ACK`/`DISCONNECT_NOTICE` cannot corrupt state; deterministic fake `NanoClock` checks for `TxScheduler.poll`, 33 ms refresh, 1200 ms ping + RTT, 8000 ms stale session timeout, and 1 s → 2 s → 4 s reconnect backoff).
 - `RumbleLogic` 15 s constant sustained refresh (0 waveform restarts across 10 refreshes), 1 dropped refresh tolerated (< 4 s cutoff), intensity change restarts waveform, explicit stop, and 4 s safety timeout on sustained loss.
 
-### Dashboard & Distribution Security Tests
+### Real Java-to-Rust Protocol v1.1 E2E (`JavaToRustE2ETest.java`)
+```bash
+DUALPAD_PC_BIN="$PWD/pc/target/debug/dualpad-pc" \
+  java -cp "android/build/test:/usr/share/java/junit4.jar:/usr/share/java/hamcrest-core.jar" \
+  org.junit.runner.JUnitCore com.dualpad.controller.JavaToRustE2ETest
+```
+Observed results: **3 passed, 0 failed** (10.88 s).
+- Two real `UdpGamepadClient` instances pairing (P1 QR, P2 manual + PC approve), simultaneous inputs + RTT ping, bidirectional style sync, P1 ↔ P2 swap, test vibration (`/api/players/1/rumble` start & auto-stop), manual disconnect leaving P2 live, **swapped-player `manualReconnect()`** (caught and fixed `prefSlot=0` bug), and Forget Device.
+- Seeded UDP impairment proxy (`Random(42L)`): 15% loss + 15% duplication + 10–35 ms jitter/reordering recovering cleanly to neutral, 1.5 s full outage triggering `inputStale` and recovery, and targeted drop of all `DISCONNECT_NOTICE` (`0x84`) packets proving manual disconnect persistence until intentional user reconnect.
+- 15 rapid swaps + 3 disconnect/reconnect cycles per player over real UDP (staying within the 10-per-60s pairing rate limit).
+
+### Dashboard, Playwright E2E & Distribution Security Tests
 ```bash
 node --test pc/tests/dashboard.test.mjs
+python3 scripts/playwright_dashboard_test.py --bin pc/target/debug/dualpad-pc --expected-version 1.1.0-beta.1
 ```
-Observed results: **3 passed, 0 failed** (0.36 s). Verified static XSS/bug-fix invariants (`no .innerHTML`, `X-DualPad-Token`, `<img>` QR rendering, `0..45%` deadzone slider + drag guard, disabled Xbox option when ViGEm unavailable, bindable `Delete` + `Unbind`, preserved `outputMode`), live HTTP/WS server enforcement (CSP, 64-hex CSRF token, 403 on missing token & cross-origin, QR SVG content-type, 400 on XSS keyMap & invalid deadzone, deadzone persistence, isolated APK listener, WebSocket initial snapshot), and **extracted `DualPad-v1.1.0/` layout discovery without `DUALPAD_APK_PATH`** (serving matching download bytes, QR SVG, and SHA-256 checksum).
+Observed results:
+- `node --test pc/tests/dashboard.test.mjs`: **3 passed, 0 failed** (1.50 s). Verified static XSS/bug-fix invariants, live HTTP/WS server enforcement, and extracted `DualPad-v1.1.0-beta.1/` discovery without `DUALPAD_APK_PATH`.
+- `scripts/playwright_dashboard_test.py` (headless Chromium): **PASS** (0 console errors, 0 page errors). Verified CSP-safe UI interactions (`expect()` assertions), `1.1.0-beta.1` badge, `Keyboard Only`, disabled Xbox option, deadzone `28%` reload persistence, Keyboard Customizer capturing `Delete` + `Unbind` while preserving `outputMode`, QR `<img>` rendering, live WS manual approval + `.vbtn.on` + browser `Disconnect` (`Manually disconnected`), and APK Share QR + SHA-256 download match.
+
+### Simulated Two-Player Soak & Resource Monitor (`scripts/soak_test.py`)
+```bash
+python3 scripts/soak_test.py --bin pc/target/debug/dualpad-pc --duration-secs 60 --report /tmp/soak-local-60s.json
+```
+- **Local 60 s debug smoke test:** **PASS** — `7,132` input reports (3,539 P1 + 3,593 P2), `116` RTT pings answered, `1,957` WS state messages, cycles: 2 swaps / 4 style toggles / 2 stale pauses / 2 test rumbles / 2 reconnect cycles, RSS `7,772 → 8,044 KiB (+272 KiB)`, FDs `13 → 13 (delta 0)`, threads `6 → 6 (delta 0)`, CPU `3.3% median / 3.4% max`. *(Note: `soak_test.py` polls UDP once per `1/60 s` loop tick, so its reported client RTT of ~16.8 ms reflects the Python polling interval rather than server latency.)*
+- **Cloud 30 min release soak test:** Executed via `.github/workflows/soak.yml` (`workflow_dispatch`, `duration_secs=1800`).
+
+### Android Emulator E2E & Windows Clean-Extract CI
+- **Android API 34 KVM emulator E2E:** Executed in `.github/workflows/cloud-validation.yml` (`scripts/android-emulator-e2e.sh`) — installs dev-signed `DualPad.apk`, verifies `uiautomator` controls, pairs manually to `10.0.2.2`, approves via HTTP API, checks touch `packetsPerSec > 0`, tests `KEYCODE_HOME` pause, resumes via launcher intent, waits 12 s after PC manual disconnect to confirm persistence, and greps `logcat` for `FATAL EXCEPTION`/`ANR`.
+- **Windows clean ZIP extraction:** Executed in `windows-clean-extract-verify` (`.github/workflows/ci.yml`) on `windows-2022` — verifies `.zip.sha256`, extracts to a path with spaces, verifies every `SHA256SUMS.txt` entry, strips Rust from `PATH`, launches `windows\start.bat`, checks `/api/info` (`1.1.0-beta.1`, `apkAvailable=true`), enables APK share, downloads `DualPad.apk`, and confirms SHA-256 match.
 
 ---
 

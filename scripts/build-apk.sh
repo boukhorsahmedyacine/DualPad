@@ -79,7 +79,7 @@ if [[ -n "${DUALPAD_KEYSTORE:-}" && -n "${DUALPAD_KEYSTORE_PASS:-}" ]]; then
     echo "ERROR: DUALPAD_KEYSTORE does not exist: $DUALPAD_KEYSTORE" >&2
     exit 1
   fi
-  FINAL_NAME="DualPad-v1.1.0.apk"
+  FINAL_NAME="DualPad-v1.1.0-beta.1.apk"
   echo "[6/6] Signing with configured production keystore & verifying..."
   "$BUILD_TOOLS/apksigner" sign \
     --ks "$DUALPAD_KEYSTORE" \
@@ -89,7 +89,7 @@ if [[ -n "${DUALPAD_KEYSTORE:-}" && -n "${DUALPAD_KEYSTORE_PASS:-}" ]]; then
   "$BUILD_TOOLS/apksigner" verify --verbose "$FINAL_NAME"
   SIGN_STATUS="SIGNED (configured keystore)"
 elif [[ "$MODE" == "dev" ]]; then
-  FINAL_NAME="DualPad-v1.1.0-dev-signed.apk"
+  FINAL_NAME="DualPad-v1.1.0-beta.1-dev-signed.apk"
   echo "[6/6] Signing with ephemeral DEV-ONLY key (NOT for production)..."
   DUALPAD_DEV_KS_PASS="$(openssl rand -hex 16 2>/dev/null || head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
   export DUALPAD_DEV_KS_PASS
@@ -106,7 +106,7 @@ elif [[ "$MODE" == "dev" ]]; then
   "$BUILD_TOOLS/apksigner" verify --verbose "$FINAL_NAME"
   SIGN_STATUS="DEV-SIGNED ONLY (ephemeral key; NOT production)"
 else
-  FINAL_NAME="DualPad-v1.1.0-unsigned.apk"
+  FINAL_NAME="DualPad-v1.1.0-beta.1-unsigned.apk"
   cp -f aligned.apk "$FINAL_NAME"
   echo "[6/6] Produced aligned UNSIGNED APK (no signing credentials provided)."
   SIGN_STATUS="UNSIGNED"

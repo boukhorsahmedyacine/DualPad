@@ -66,7 +66,7 @@ jobs:
             echo "$DUALPAD_KEYSTORE_BASE64" | base64 -d > "$TMP_KS"
             DUALPAD_KEYSTORE="$TMP_KS" bash scripts/build-apk.sh --out dist/DualPad.apk
           else
-            bash scripts/build-apk.sh --unsigned --out dist/unsigned/DualPad-v1.1.0-unsigned.apk
+            bash scripts/build-apk.sh --unsigned --out dist/unsigned/DualPad-v1.1.0-beta.1-unsigned.apk
             bash scripts/build-apk.sh --dev-sign --out dist/DualPad.apk
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -77,7 +77,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-android-unsigned
-          path: dist/unsigned/DualPad-v1.1.0-unsigned.apk
+          path: dist/unsigned/DualPad-v1.1.0-beta.1-unsigned.apk
           if-no-files-found: ignore
 
   package-checksums:
@@ -85,6 +85,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Install zip
+        run: sudo apt-get update && sudo apt-get install -y zip
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: release-windows
@@ -97,19 +99,27 @@ jobs:
         with:
           name: release-android-unsigned
           path: staged-unsigned
-      - name: Assemble canonical DualPad-v1.1.0 bundle & SHA256SUMS.txt
+      - name: Assemble canonical DualPad-v1.1.0-beta.1 bundle, ZIP & SHA256SUMS.txt
         run: |
           EXTRA_ARGS=()
-          if [[ -f staged-unsigned/DualPad-v1.1.0-unsigned.apk ]]; then
-            EXTRA_ARGS+=(--unsigned-apk staged-unsigned/DualPad-v1.1.0-unsigned.apk)
+          if [[ -f staged-unsigned/DualPad-v1.1.0-beta.1-unsigned.apk ]]; then
+            EXTRA_ARGS+=(--unsigned-apk staged-unsigned/DualPad-v1.1.0-beta.1-unsigned.apk)
           fi
           bash scripts/package-dist.sh \
+            --version 1.1.0-beta.1 \
             --win-exe staged-win/dualpad-pc.exe \
             --dev-apk staged-apk/DualPad.apk \
             "${EXTRA_ARGS[@]}"
-          cat dist/DualPad-v1.1.0/SHA256SUMS.txt
+          cat dist/DualPad-v1.1.0-beta.1/SHA256SUMS.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-bundle
-          path: dist/DualPad-v1.1.0/
+          path: dist/DualPad-v1.1.0-beta.1/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-bundle-zip
+          path: |
+            dist/DualPad-v1.1.0-beta.1.zip
+            dist/DualPad-v1.1.0-beta.1.zip.sha256
           if-no-files-found: error

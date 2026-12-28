@@ -95,9 +95,9 @@ DualPad/
 - [v1.1 Verification Tracker](docs/v1.1-verification.md)
 
 ## Release Artifacts
-Generated release binaries are no longer committed to Git source control; package/download them from GitHub Actions / GitHub Releases. The RC testing bundle layout is:
+Generated release binaries are no longer committed to Git source control; package/download them from GitHub Actions / GitHub Releases. The public beta testing bundle (`DualPad-v1.1.0-beta.1.zip`) extracts to:
 ```text
-DualPad-v1.1.0/
+DualPad-v1.1.0-beta.1/
 ├── windows/
 │   ├── dualpad-pc.exe   # UNSIGNED
 │   └── start.bat        # adjacent; launches without Rust installed
@@ -107,6 +107,9 @@ DualPad-v1.1.0/
 └── SHA256SUMS.txt
 ```
 `windows/dualpad-pc.exe` automatically discovers `../android/DualPad.apk` without `DUALPAD_APK_PATH`.
+
+- [Beta Installation Guide](docs/INSTALL-BETA.md)
+- [v1.1.0-beta.1 Release Notes & Known Limitations](docs/RELEASE-NOTES-v1.1.0-beta.1.md)
 
 ## License
 [MIT](LICENSE)

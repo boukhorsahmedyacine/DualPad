@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: DualPad v1.1.0 Beta Installation Guide
+    url: https://github.com/mohamed-ammara/DualPad/blob/feat/v1.1-stability-security/docs/INSTALL-BETA.md
+    about: Step-by-step setup instructions and development-signing notice.

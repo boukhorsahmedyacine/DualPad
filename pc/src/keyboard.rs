@@ -294,15 +294,54 @@ impl Default for WinKeyboardBackend {
 }
 
 #[cfg(windows)]
+pub fn build_win_input(ev: &KeyEvent) -> windows::Win32::UI::Input::KeyboardAndMouse::INPUT {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        MapVirtualKeyW, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MAP_VIRTUAL_KEY_TYPE,
+        VIRTUAL_KEY,
+    };
+
+    const MAPVK_VK_TO_VSC_EX: MAP_VIRTUAL_KEY_TYPE = MAP_VIRTUAL_KEY_TYPE(4);
+
+    // SAFETY: MapVirtualKeyW is a pure Win32 lookup taking scalar arguments.
+    let raw_scan = unsafe { MapVirtualKeyW(ev.binding.vk as u32, MAPVK_VK_TO_VSC_EX) };
+    let scan = ev.binding.scan_override.unwrap_or((raw_scan & 0xFF) as u16);
+    let extended =
+        ev.binding.extended || (raw_scan & 0xFF00) == 0xE000 || (raw_scan & 0xFF00) == 0xE100;
+
+    let mut flags = KEYBD_EVENT_FLAGS(0);
+    if scan != 0 {
+        flags |= KEYEVENTF_SCANCODE;
+    }
+    if extended {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
+    if ev.key_up {
+        flags |= KEYEVENTF_KEYUP;
+    }
+
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: if scan != 0 {
+                    VIRTUAL_KEY(0)
+                } else {
+                    VIRTUAL_KEY(ev.binding.vk)
+                },
+                wScan: scan,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+#[cfg(windows)]
 impl KeyboardBackend for WinKeyboardBackend {
     fn send_events(&self, events: &[KeyEvent]) -> Result<usize, String> {
-        use windows::Win32::UI::Input::KeyboardAndMouse::{
-            MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-            KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MAP_VIRTUAL_KEY_TYPE,
-            VIRTUAL_KEY,
-        };
-
-        const MAPVK_VK_TO_VSC_EX: MAP_VIRTUAL_KEY_TYPE = MAP_VIRTUAL_KEY_TYPE(4);
+        use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT};
 
         if events.is_empty() {
             return Ok(0);
@@ -310,40 +349,7 @@ impl KeyboardBackend for WinKeyboardBackend {
 
         let mut inputs: Vec<INPUT> = Vec::with_capacity(events.len());
         for ev in events {
-            // SAFETY: MapVirtualKeyW is a pure Win32 lookup taking scalar arguments.
-            let raw_scan = unsafe { MapVirtualKeyW(ev.binding.vk as u32, MAPVK_VK_TO_VSC_EX) };
-            let scan = ev.binding.scan_override.unwrap_or((raw_scan & 0xFF) as u16);
-            let extended = ev.binding.extended
-                || (raw_scan & 0xFF00) == 0xE000
-                || (raw_scan & 0xFF00) == 0xE100;
-
-            let mut flags = windows::Win32::UI::Input::KeyboardAndMouse::KEYBD_EVENT_FLAGS(0);
-            if scan != 0 {
-                flags |= KEYEVENTF_SCANCODE;
-            }
-            if extended {
-                flags |= KEYEVENTF_EXTENDEDKEY;
-            }
-            if ev.key_up {
-                flags |= KEYEVENTF_KEYUP;
-            }
-
-            inputs.push(INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: if scan != 0 {
-                            VIRTUAL_KEY(0)
-                        } else {
-                            VIRTUAL_KEY(ev.binding.vk)
-                        },
-                        wScan: scan,
-                        dwFlags: flags,
-                        time: 0,
-                        dwExtraInfo: 0,
-                    },
-                },
-            });
+            inputs.push(build_win_input(ev));
         }
 
         // SAFETY: `inputs` is a valid contiguous array of initialized `INPUT` structs.
@@ -703,5 +709,110 @@ mod tests {
         let res = kb.apply_report(0, &press_ab, &c1, 0.12);
         assert!(res.is_err());
         assert_eq!(kb.active_bindings().len(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_map_virtual_key_and_extended_flags_are_distinct() {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            INPUT_KEYBOARD, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE,
+        };
+
+        let make = |name: &str, key_up: bool| {
+            let binding = key_name_to_binding(name).unwrap_or_else(|| panic!("missing {name}"));
+            let input = build_win_input(&KeyEvent { binding, key_up });
+            assert_eq!(input.r#type, INPUT_KEYBOARD);
+            // SAFETY: input.r#type == INPUT_KEYBOARD initializes the `ki` union field.
+            let ki = unsafe { input.Anonymous.ki };
+            (ki.wScan, ki.dwFlags.0)
+        };
+
+        let ext = KEYEVENTF_EXTENDEDKEY.0;
+        let up = KEYEVENTF_KEYUP.0;
+        let sc = KEYEVENTF_SCANCODE.0;
+
+        // Every extended vs non-extended pair must produce distinct (scan, extended_flag) tuples.
+        for (ext_name, base_name) in [
+            ("Up", "Numpad8"),
+            ("Down", "Numpad2"),
+            ("Left", "Numpad4"),
+            ("Right", "Numpad6"),
+            ("NumpadEnter", "Enter"),
+            ("RCtrl", "LCtrl"),
+            ("RAlt", "LAlt"),
+        ] {
+            let (e_scan_dn, e_flags_dn) = make(ext_name, false);
+            let (b_scan_dn, b_flags_dn) = make(base_name, false);
+            assert!(
+                e_flags_dn & sc != 0 && b_flags_dn & sc != 0,
+                "scan code flag missing for {ext_name} ({e_scan_dn:#x}) / {base_name} ({b_scan_dn:#x})"
+            );
+            assert!(
+                e_flags_dn & ext != 0,
+                "{ext_name} must set KEYEVENTF_EXTENDEDKEY"
+            );
+            assert!(
+                b_flags_dn & ext == 0,
+                "{base_name} must NOT set KEYEVENTF_EXTENDEDKEY"
+            );
+            assert_ne!((e_scan_dn, e_flags_dn & ext), (b_scan_dn, b_flags_dn & ext));
+
+            // Extended bit must be preserved on key-up as well.
+            let (e_scan_up, e_flags_up) = make(ext_name, true);
+            let (b_scan_up, b_flags_up) = make(base_name, true);
+            assert_eq!(e_scan_up, e_scan_dn);
+            assert_eq!(b_scan_up, b_scan_dn);
+            assert!(e_flags_up & ext != 0 && e_flags_up & up != 0);
+            assert!(b_flags_up & ext == 0 && b_flags_up & up != 0);
+        }
+
+        // Navigation cluster & Numpad Divide must all carry KEYEVENTF_EXTENDEDKEY on down & up.
+        for name in [
+            "Insert",
+            "Delete",
+            "Home",
+            "End",
+            "PageUp",
+            "PageDown",
+            "NumpadDivide",
+        ] {
+            let (s_dn, f_dn) = make(name, false);
+            let (s_up, f_up) = make(name, true);
+            assert_ne!(s_dn, 0, "{name} should resolve to a non-zero scan code");
+            assert_eq!(s_dn, s_up);
+            assert!(
+                f_dn & sc != 0 && f_dn & ext != 0 && f_dn & up == 0,
+                "{name} down flags mismatch: {f_dn:#x}"
+            );
+            assert!(
+                f_up & sc != 0 && f_up & ext != 0 && f_up & up != 0,
+                "{name} up flags mismatch: {f_up:#x}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_send_input_executes_without_panic_and_reports_result() {
+        let backend = WinKeyboardBackend::new();
+        assert_eq!(backend.send_events(&[]).unwrap(), 0);
+        // Send a harmless key-up for F24 (unassigned on standard desktops).
+        // On interactive desktops SendInput returns Ok(1); in locked/Session 0 CI runners
+        // Windows may legitimately return 0 (Err("SendInput injected 0/1 ...")).
+        let f24_up = KeyEvent {
+            binding: KeyBinding {
+                vk: 0x87,
+                scan_override: None,
+                extended: false,
+            },
+            key_up: true,
+        };
+        match backend.send_events(&[f24_up]) {
+            Ok(n) => assert_eq!(n, 1),
+            Err(e) => assert!(
+                e.contains("SendInput injected"),
+                "unexpected Win32 keyboard error: {e}"
+            ),
+        }
     }
 }

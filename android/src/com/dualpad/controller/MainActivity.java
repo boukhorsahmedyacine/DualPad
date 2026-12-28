@@ -54,7 +54,7 @@ public class MainActivity extends Activity {
         root.addView(title);
 
         TextView sub = new TextView(this);
-        sub.setText("v1.1.0 · Authenticated 2-Player Wi-Fi Gamepad");
+        sub.setText("v1.1.0-beta.1 · Authenticated 2-Player Wi-Fi Gamepad");
         sub.setTextSize(13f);
         sub.setTextColor(0xFF94A3B8);
         sub.setGravity(Gravity.CENTER);
@@ -62,28 +62,33 @@ public class MainActivity extends Activity {
         root.addView(sub);
 
         Button scanBtn = makeButton("SCAN PC QR CODE", 0xFF0EA5E9);
+        scanBtn.setContentDescription("dualpad_scan_btn");
         scanBtn.setOnClickListener(v -> startActivityForResult(new Intent(this, QrScannerActivity.class), REQ_QR));
         root.addView(scanBtn);
 
         addSpacer(root, dp(12));
         reconnectBtn = makeButton("RECONNECT LAST PAIRED PC", 0xFF16A34A);
+        reconnectBtn.setContentDescription("dualpad_reconnect_btn");
         reconnectBtn.setOnClickListener(v -> launchReconnect());
         root.addView(reconnectBtn);
 
         addSpacer(root, dp(20));
         root.addView(makeLabel("PC Wi-Fi IP Address or Hostname"));
         ipInput = makeInput(prefs.getString("host", ""), "e.g. 192.168.1.50");
+        ipInput.setContentDescription("dualpad_ip");
         root.addView(ipInput);
 
         addSpacer(root, dp(10));
         root.addView(makeLabel("UDP Port"));
         portInput = makeInput(String.valueOf(prefs.getInt("port", 3460)), "3460");
+        portInput.setContentDescription("dualpad_port");
         portInput.setInputType(InputType.TYPE_CLASS_NUMBER);
         root.addView(portInput);
 
         addSpacer(root, dp(10));
         root.addView(makeLabel("6-Digit Manual Pairing Code (from PC Dashboard)"));
         codeInput = makeInput("", "e.g. 482913");
+        codeInput.setContentDescription("dualpad_code");
         codeInput.setInputType(InputType.TYPE_CLASS_NUMBER);
         root.addView(codeInput);
 
@@ -111,6 +116,7 @@ public class MainActivity extends Activity {
 
         addSpacer(root, dp(18));
         Button connectBtn = makeButton("PAIR WITH CODE", 0xFF6366F1);
+        connectBtn.setContentDescription("dualpad_pair_btn");
         connectBtn.setOnClickListener(v -> launchManualPairing());
         root.addView(connectBtn);
 

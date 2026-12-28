@@ -1,6 +1,6 @@
 [package]
 name = "dualpad-pc"
-version = "1.1.0"
+version = "1.1.0-beta.1"
 edition = "2021"
 description = "DualPad PC — 2-Player Wi-Fi Phone Gamepad Hub (2x Virtual Xbox 360 via ViGEmBus + Keyboard Mode)"
 license = "MIT"

@@ -172,8 +172,9 @@ pub fn resolve_apk_path_from(
         }
     }
 
-    const APK_NAMES: [&str; 3] = [
+    const APK_NAMES: [&str; 4] = [
         "DualPad.apk",
+        "DualPad-v1.1.0-beta.1.apk",
         "DualPad-v1.1.0.apk",
         "DualPad-v1.1.0-dev-signed.apk",
     ];
@@ -204,13 +205,10 @@ pub fn resolve_apk_path_from(
         for name in APK_NAMES {
             candidates.push(cur.join("..").join(name));
         }
-        for name in APK_NAMES {
-            candidates.push(
-                cur.join("dist")
-                    .join("DualPad-v1.1.0")
-                    .join("android")
-                    .join(name),
-            );
+        for dist_dir in ["DualPad-v1.1.0-beta.1", "DualPad-v1.1.0"] {
+            for name in APK_NAMES {
+                candidates.push(cur.join("dist").join(dist_dir).join("android").join(name));
+            }
         }
     }
 
