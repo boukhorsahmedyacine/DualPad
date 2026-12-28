@@ -179,11 +179,58 @@ test('live admin server enforces CSRF, Host, Origin, validation, QR invite, and 
     // 9. v1.2 endpoints: profiles, devices, driver consent gate, desktop, diagnostics
     const profRes = await (await fetch(`http://127.0.0.1:${httpPort}/api/profiles`)).json();
     assert.equal(profRes.profiles.length, 9);
+    assert.equal(profRes.defaultProfile, 'default');
+    // Virtual-controller profile MUST return 409 on Linux (no silent keyboard fallback)
     const applyPes = await fetch(`http://127.0.0.1:${httpPort}/api/profiles/apply`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'X-DualPad-Token': token },
       body: JSON.stringify({ id: 'pes-compat' }),
     });
-    assert.equal(applyPes.status, 200);
+    assert.equal(applyPes.status, 409);
+    const applyKb = await fetch(`http://127.0.0.1:${httpPort}/api/profiles/apply`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-DualPad-Token': token },
+      body: JSON.stringify({ id: 'keyboard-4p' }),
+    });
+    assert.equal(applyKb.status, 200);
+
+    // Coexistence of "PES 2026" and "PES-2026" + rename + duplicate + import conflict policy
+    const c1 = await (await fetch(`http://127.0.0.1:${httpPort}/api/profiles/save-as`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-DualPad-Token': token },
+      body: JSON.stringify({ name: 'PES 2026', description: 'space' }),
+    })).json();
+    const c2 = await (await fetch(`http://127.0.0.1:${httpPort}/api/profiles/save-as`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-DualPad-Token': token },
+      body: JSON.stringify({ name: 'PES-2026', description: 'hyphen' }),
+    })).json();
+    assert.notEqual(c1.profile.id, c2.profile.id);
+    const impRej = await fetch(`http://127.0.0.1:${httpPort}/api/profiles/import`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-DualPad-Token': token },
+      body: JSON.stringify({ json: JSON.stringify(c1.profile), conflictPolicy: 'reject' }),
+    });
+    assert.equal(impRej.status, 409);
+    const impKeep = await fetch(`http://127.0.0.1:${httpPort}/api/profiles/import`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-DualPad-Token': token },
+      body: JSON.stringify({ json: JSON.stringify(c1.profile), conflictPolicy: 'keepBoth' }),
+    });
+    assert.equal(impKeep.status, 200);
+    assert.notEqual((await impKeep.json()).profile.id, c1.profile.id);
+
+    // Production binary MUST NOT expose /api/test/telemetry
+    const testRoute = await fetch(`http://127.0.0.1:${httpPort}/api/test/telemetry`);
+    assert.equal(testRoute.status, 404);
+
+    // Verify PRESET_MAPS[1..4] in settings.html have zero overlapping non-empty bindings
+    const pmMatch = html.match(/const PRESET_MAPS = (\{[\s\S]*?\});/);
+    assert.ok(pmMatch, 'PRESET_MAPS missing from settings.html');
+    const pm = Function('"use strict"; return (' + pmMatch[1] + ');')();
+    const seen = new Map();
+    for (let slot = 1; slot <= 4; slot++) {
+      for (const [k, v] of Object.entries(pm[slot])) {
+        if (!v || v === 'Unbound') continue;
+        assert.ok(!seen.has(v), `Duplicate preset key '${v}' between ${seen.get(v)} and P${slot}:${k}`);
+        seen.set(v, `P${slot}:${k}`);
+      }
+    }
+
     const devRes = await (await fetch(`http://127.0.0.1:${httpPort}/api/devices/windows`)).json();
     assert.equal(devRes.supported, false);
     const drvSt = await (await fetch(`http://127.0.0.1:${httpPort}/api/driver/status`)).json();

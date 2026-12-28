@@ -386,16 +386,20 @@
       <div class="pes-banner">
         <div>
           <h2 style="margin-bottom:4px">PES Compatibility Mode (Anti-Merge Preset)</h2>
-          <div class="muted">Assigns alternating virtual controllers (P1: Xbox 360 · P2: DualShock 4 · P3: Xbox 360 · P4: DualShock 4) to improve differentiation in supported games. Actual in-game detection varies by title and requires community hardware verification.</div>
+          <div class="muted">Assigns alternating virtual controllers (P1: Xbox 360 · P2: DualShock 4 · P3: Xbox 360 · P4: DualShock 4) to improve differentiation in supported games. Note: ViGEmBus supports two standard Sony wired DS4 PIDs (VID 0x054C; PID 0x05C4 on P1/P3 and 0x09CC on P2/P4) — not four unique Sony PIDs. Actual in-game detection varies by title and requires community hardware verification.</div>
         </div>
-        <button type="button" id="btn-apply-pes" class="btn primary">Activate PES Mode</button>
+        <div class="row">
+          <button type="button" id="btn-prof-restore-default" class="btn">Restore Default</button>
+          <button type="button" id="btn-apply-pes" class="btn primary">Activate PES Mode</button>
+        </div>
       </div>
 
       <div id="profiles-grid" class="profiles-grid"></div>
 
       <div class="two-col" style="margin-top:14px">
         <div class="card">
-          <h3>Save Current Setup as Custom Profile</h3>
+          <h3>Save As New Custom Profile</h3>
+          <div class="muted" style="margin-top:4px">Creates an independent immutable profile ID so names like "PES 2026" and "PES-2026" (or Arabic/French names) coexist safely without overwriting each other.</div>
           <div class="field" style="margin-top:8px">
             <label for="prof-name">Profile Name</label>
             <input id="prof-name" type="text" maxlength="64" placeholder="e.g. Weekend Tournament" />
@@ -405,12 +409,20 @@
             <input id="prof-desc" type="text" maxlength="240" placeholder="Optional note" />
           </div>
           <div class="row" style="margin-top:10px">
-            <button type="button" id="btn-prof-save" class="btn success">Save Custom Profile</button>
+            <button type="button" id="btn-prof-save" class="btn success">Save As Custom Profile</button>
           </div>
         </div>
 
         <div class="card">
           <h3>Import Profile JSON</h3>
+          <div class="field" style="margin-top:8px">
+            <label for="prof-import-policy">ID Conflict Policy</label>
+            <select id="prof-import-policy" aria-label="Import profile conflict policy">
+              <option value="reject">Reject on existing ID (safe default)</option>
+              <option value="keepBoth">Keep both (assign new unique ID)</option>
+              <option value="overwrite">Overwrite matching custom profile ID</option>
+            </select>
+          </div>
           <div class="field" style="margin-top:8px">
             <label for="prof-import-text">Paste JSON (max 64 KiB)</label>
             <textarea id="prof-import-text" rows="5" placeholder='{"id":"my-profile","name":"My Profile","players":[...]}'></textarea>
@@ -433,7 +445,7 @@
           </div>
         </div>
         <div class="alert info" style="margin-top:8px">
-          DualPad distinguishes 3 separate layers: (1) Android phone session, (2) ViGEmBus virtual controller allocation, and (3) Windows-detected XInput/HID device. Individual game recognition depends on each game.
+          DualPad distinguishes 6 separate layers: (1) Logical DualPad Port (P1–P4), (2) Virtual Controller Instance (ViGEmBus target), (3) Vendor ID (e.g. Sony 0x054C / Microsoft 0x045E), (4) Product ID (DS4 uses 0x05C4 on P1/P3 and 0x09CC on P2/P4 — two supported PIDs, not four unique PIDs), (5) Windows Device Enumeration (XInput / HID order), and (6) Individual Game Recognition.
         </div>
         <div id="dev-status-msg" class="muted" style="margin-top:8px"></div>
         <div class="table-wrap">
@@ -558,10 +570,10 @@
       ['back', 'Back / Share'], ['guide', 'Guide / PS']
     ];
     const PRESET_MAPS = {
-      1: { up:'W',down:'S',left:'A',right:'D',dpadUp:'',dpadDown:'',dpadLeft:'',dpadRight:'',rsUp:'I',rsDown:'K',rsLeft:'J',rsRight:'L',a:'Space',b:'F',x:'G',y:'R',l1:'Q',r1:'E',l2:'LShift',r2:'C',l3:'Z',r3:'X',start:'Enter',back:'Tab',guide:'Unbound' },
-      2: { up:'ArrowUp',down:'ArrowDown',left:'ArrowLeft',right:'ArrowRight',dpadUp:'',dpadDown:'',dpadLeft:'',dpadRight:'',rsUp:'Numpad8',rsDown:'Numpad2',rsLeft:'Numpad4',rsRight:'Numpad6',a:'Numpad1',b:'Numpad3',x:'Numpad5',y:'Numpad0',l1:'Numpad7',r1:'Numpad9',l2:'NumpadSubtract',r2:'NumpadAdd',l3:'NumpadDecimal',r3:'NumpadDivide',start:'NumpadEnter',back:'Backspace',guide:'Unbound' },
-      3: { up:'T',down:'G',left:'F',right:'H',dpadUp:'',dpadDown:'',dpadLeft:'',dpadRight:'',rsUp:'Y',rsDown:'U',rsLeft:'J',rsRight:'K',a:'V',b:'B',x:'N',y:'M',l1:'R',r1:'I',l2:'4',r2:'5',l3:'6',r3:'7',start:'8',back:'9',guide:'Unbound' },
-      4: { up:'O',down:'L',left:'K',right:'Semicolon',dpadUp:'',dpadDown:'',dpadLeft:'',dpadRight:'',rsUp:'Home',rsDown:'End',rsLeft:'Delete',rsRight:'PageDown',a:'Comma',b:'Period',x:'Slash',y:'P',l1:'BracketLeft',r1:'BracketRight',l2:'Minus',r2:'Equal',l3:'PageUp',r3:'Insert',start:'0',back:'Quote',guide:'Unbound' }
+      1: { up:'W',down:'S',left:'A',right:'D',dpadUp:'',dpadDown:'',dpadLeft:'',dpadRight:'',rsUp:'',rsDown:'',rsLeft:'',rsRight:'',a:'Space',b:'K',x:'J',y:'I',l1:'Q',r1:'E',l2:'LShift',r2:'L',l3:'Z',r3:'X',start:'Enter',back:'Tab',guide:'' },
+      2: { up:'Up',down:'Down',left:'Left',right:'Right',dpadUp:'',dpadDown:'',dpadLeft:'',dpadRight:'',rsUp:'',rsDown:'',rsLeft:'',rsRight:'',a:'Numpad1',b:'Numpad2',x:'Numpad4',y:'Numpad5',l1:'Numpad7',r1:'Numpad9',l2:'Numpad0',r2:'Numpad3',l3:'Numpad6',r3:'Numpad8',start:'NumpadEnter',back:'Backspace',guide:'' },
+      3: { up:'T',down:'G',left:'F',right:'H',dpadUp:'',dpadDown:'',dpadLeft:'',dpadRight:'',rsUp:'',rsDown:'',rsLeft:'',rsRight:'',a:'V',b:'B',x:'C',y:'Y',l1:'R',r1:'U',l2:'5',r2:'6',l3:'N',r3:'M',start:'7',back:'8',guide:'' },
+      4: { up:'PageUp',down:'PageDown',left:'Home',right:'End',dpadUp:'',dpadDown:'',dpadLeft:'',dpadRight:'',rsUp:'',rsDown:'',rsLeft:'',rsRight:'',a:'O',b:'P',x:'Comma',y:'Period',l1:'BracketLeft',r1:'BracketRight',l2:'Minus',r2:'Equal',l3:'Semicolon',r3:'Quote',start:'9',back:'0',guide:'' }
     };
 
     let state = null;
@@ -569,6 +581,9 @@
     let kmSlot = 1;
     let kmDraft = null;
     let capturingField = null;
+    let renamingProfileId = null;
+    let renamingNameDraft = '';
+    let renamingDescDraft = '';
     const draggingDz = new Set();
     let flashAlert = null;
     let ws = null;
@@ -576,6 +591,12 @@
     let manualTimer = null;
     let manualExpiresAt = 0;
     let apkExpiresAt = 0;
+    let lastProfilesSig = '';
+    let lastPairingSig = '';
+    let lastDevicesSig = '';
+    let lastDesktopSig = '';
+    let lastAlertsSig = '';
+    let lastConflictsSig = '';
 
     function el(tag, attrs, children) {
       const node = document.createElement(tag);
@@ -604,7 +625,7 @@
 
     function showFlash(kind, msg) {
       flashAlert = { kind, msg };
-      renderAlerts();
+      renderAlerts(true);
     }
 
     async function apiGet(url) {
@@ -745,6 +766,17 @@
       const vbtns = el('div', { id: 'p-btns-' + slot, class: 'btns-grid' },
         VBTN_DEFS.map(([bit, txt]) => el('span', { class: 'vbtn', 'data-bit': String(bit), text: txt })));
 
+      const metaStrip = el('div', { id: 'p-meta-' + slot, class: 'meta-strip' }, [
+        el('span', { id: 'p-hz-' + slot, class: 'meta-tag', text: 'Hz: 0' }),
+        el('span', { id: 'p-acc-' + slot, class: 'meta-tag', text: 'Acc: 0' }),
+        el('span', { id: 'p-dup-' + slot, class: 'meta-tag warn', style: 'display:none', text: 'Dup: 0' }),
+        el('span', { id: 'p-ooo-' + slot, class: 'meta-tag warn', style: 'display:none', text: 'OOO: 0' }),
+        el('span', { id: 'p-drop-' + slot, class: 'meta-tag err', style: 'display:none', text: 'Drop: 0' }),
+        el('span', { id: 'p-ctrl-' + slot, class: 'meta-tag', text: 'Ctrl: unplugged' }),
+        el('span', { id: 'p-xi-' + slot, class: 'meta-tag ok', style: 'display:none', text: '' }),
+        el('span', { id: 'p-rumb-' + slot, class: 'meta-tag warn', style: 'display:none', text: 'Rumble' })
+      ]);
+
       return el('article', { id: 'p-card-' + slot, class: 'card' }, [
         el('div', { class: 'head' }, [
           el('div', { class: 'row' }, [
@@ -753,7 +785,7 @@
           ]),
           el('span', { id: 'p-conn-' + slot, class: 'pill', text: 'Waiting' })
         ]),
-        el('div', { id: 'p-meta-' + slot, class: 'meta-strip' }),
+        metaStrip,
         el('div', { id: 'p-err-' + slot, class: 'alert err', style: 'display:none;margin-bottom:8px;padding:6px 10px' }),
         el('div', { class: 'pad-viz' }, [
           el('div', { class: 'stick-box' }, el('div', { id: 'p-ls-' + slot, class: 'stick-dot stick-' + cName })),
@@ -806,13 +838,22 @@
       }
     }
 
-    function renderAlerts() {
+    function renderAlerts(force) {
+      const sig = JSON.stringify([
+        flashAlert,
+        state && state.legacyClientWarning,
+        state && state.systemNotice,
+        state && state.settingsSaveError,
+        state && state.driverError
+      ]);
+      if (!force && sig === lastAlertsSig) return;
+      lastAlertsSig = sig;
       const stack = document.getElementById('alert-stack');
       clearEl(stack);
       if (flashAlert) {
         stack.appendChild(el('div', { class: 'alert ' + flashAlert.kind }, [
           el('span', { text: flashAlert.msg }),
-          el('button', { type: 'button', class: 'btn sm', text: 'Dismiss', onClick: () => { flashAlert = null; renderAlerts(); } })
+          el('button', { type: 'button', class: 'btn sm', text: 'Dismiss', onClick: () => { flashAlert = null; renderAlerts(true); } })
         ]));
       }
       if (!state) return;
@@ -834,13 +875,19 @@
       if (draggingDz.has(id)) return;
       const inp = document.getElementById(id);
       const lbl = document.getElementById(id + '-val');
-      if (inp) inp.value = String(val);
-      if (lbl) lbl.textContent = fmtFn(val);
+      if (inp && document.activeElement !== inp) inp.value = String(val);
+      if (lbl && (!inp || document.activeElement !== inp)) lbl.textContent = fmtFn(val);
     }
 
-    function renderPlayers() {
+    function setTag(id, visible, text) {
+      const node = document.getElementById(id);
+      if (!node) return;
+      node.style.display = visible ? '' : 'none';
+      if (visible && node.textContent !== text) node.textContent = text;
+    }
+
+    function renderPlayersTelemetry() {
       if (!state || !Array.isArray(state.players)) return;
-      const vigemAvailable = !!state.vigemAvailable;
       let connCount = 0;
 
       for (const p of state.players) {
@@ -850,38 +897,42 @@
 
         const card = document.getElementById('p-card-' + slot);
         if (card) {
-          card.className = 'card' + (p.connected ? (p.inputStale ? ' stale' : ' ' + cName + '-live') : '');
+          const wantCls = 'card' + (p.connected ? (p.inputStale ? ' stale' : ' ' + cName + '-live') : '');
+          if (card.className !== wantCls) card.className = wantCls;
         }
         const dev = document.getElementById('p-dev-' + slot);
-        if (dev) dev.textContent = p.connected ? (p.deviceName || 'Android Phone') : 'Waiting for phone';
+        const wantDev = p.connected ? (p.deviceName || 'Android Phone') : 'Waiting for phone';
+        if (dev && dev.textContent !== wantDev) dev.textContent = wantDev;
 
         const connPill = document.getElementById('p-conn-' + slot);
         if (connPill) {
-          if (p.connected && !p.inputStale) { connPill.textContent = 'Connected'; connPill.className = 'pill green'; }
-          else if (p.connected && p.inputStale) { connPill.textContent = 'Input stale'; connPill.className = 'pill amber'; }
-          else if (p.connectionState === 'error') { connPill.textContent = 'Error'; connPill.className = 'pill red'; }
-          else { connPill.textContent = 'Waiting'; connPill.className = 'pill'; }
+          let ct = 'Waiting', cc = 'pill';
+          if (p.connected && !p.inputStale) { ct = 'Connected'; cc = 'pill green'; }
+          else if (p.connected && p.inputStale) { ct = 'Input stale'; cc = 'pill amber'; }
+          else if (p.connectionState === 'error') { ct = 'Error'; cc = 'pill red'; }
+          if (connPill.textContent !== ct) connPill.textContent = ct;
+          if (connPill.className !== cc) connPill.className = cc;
         }
 
-        const meta = document.getElementById('p-meta-' + slot);
-        if (meta) {
-          clearEl(meta);
-          meta.appendChild(el('span', { class: 'meta-tag', text: 'Hz: ' + (p.packetsPerSec || 0) }));
-          meta.appendChild(el('span', { class: 'meta-tag', text: 'Acc: ' + (p.acceptedPackets || 0) }));
-          if (p.dupPackets) meta.appendChild(el('span', { class: 'meta-tag warn', text: 'Dup: ' + p.dupPackets }));
-          if (p.oooPackets) meta.appendChild(el('span', { class: 'meta-tag warn', text: 'OOO: ' + p.oooPackets }));
-          if (p.queueOverflowDrops) meta.appendChild(el('span', { class: 'meta-tag err', text: 'Drop: ' + p.queueOverflowDrops }));
-          if (p.controllerState) meta.appendChild(el('span', { class: 'meta-tag', text: 'Ctrl: ' + p.controllerState }));
-          if (p.xinputUserIndex !== null && p.xinputUserIndex !== undefined) {
-            meta.appendChild(el('span', { class: 'meta-tag ok', text: 'XInput #' + (p.xinputUserIndex + 1) }));
-          }
-          if (p.rumbleActive) meta.appendChild(el('span', { class: 'meta-tag warn', text: 'Rumble' }));
-        }
+        setTag('p-hz-' + slot, true, 'Hz: ' + (p.packetsPerSec || 0));
+        setTag('p-acc-' + slot, true, 'Acc: ' + (p.acceptedPackets || 0));
+        setTag('p-dup-' + slot, !!p.dupPackets, 'Dup: ' + (p.dupPackets || 0));
+        setTag('p-ooo-' + slot, !!p.oooPackets, 'OOO: ' + (p.oooPackets || 0));
+        setTag('p-drop-' + slot, !!p.queueOverflowDrops, 'Drop: ' + (p.queueOverflowDrops || 0));
+        setTag('p-ctrl-' + slot, !!p.controllerState, 'Ctrl: ' + (p.controllerState || 'unplugged'));
+        const hasXi = p.xinputUserIndex !== null && p.xinputUserIndex !== undefined;
+        setTag('p-xi-' + slot, hasXi, hasXi ? ('XInput #' + (p.xinputUserIndex + 1)) : '');
+        setTag('p-rumb-' + slot, !!p.rumbleActive, 'Rumble');
 
         const errBox = document.getElementById('p-err-' + slot);
         if (errBox) {
-          if (p.lastError) { errBox.style.display = 'flex'; errBox.textContent = p.lastError; }
-          else { errBox.style.display = 'none'; errBox.textContent = ''; }
+          if (p.lastError) {
+            errBox.style.display = 'flex';
+            if (errBox.textContent !== p.lastError) errBox.textContent = p.lastError;
+          } else {
+            errBox.style.display = 'none';
+            if (errBox.textContent) errBox.textContent = '';
+          }
         }
 
         const r = p.report || {};
@@ -909,10 +960,26 @@
         if (btns) {
           for (const node of btns.children) {
             const bit = Number(node.dataset.bit);
-            node.className = 'vbtn' + ((btnMask & bit) ? ' on ' + cName : '');
+            const want = 'vbtn' + ((btnMask & bit) ? ' on ' + cName : '');
+            if (node.className !== want) node.className = want;
           }
         }
 
+        const discBtn = document.getElementById('p-disc-' + slot);
+        if (discBtn) discBtn.disabled = !p.connected;
+      }
+
+      const cp = document.getElementById('connected-pill');
+      const cpTxt = connCount + ' / ' + (state.maxPlayers || 4) + ' connected';
+      if (cp && cp.textContent !== cpTxt) cp.textContent = cpTxt;
+    }
+
+    function renderPlayers() {
+      if (!state || !Array.isArray(state.players)) return;
+      renderPlayersTelemetry();
+      const vigemAvailable = !!state.vigemAvailable;
+      for (const p of state.players) {
+        const slot = p.slot;
         const s = p.settings || {};
         const modeSel = document.getElementById('p-mode-' + slot);
         const xboxOpt = document.getElementById('p-mode-xbox-' + slot);
@@ -931,18 +998,22 @@
 
         const rumbleChk = document.getElementById('p-rumble-' + slot);
         if (rumbleChk) rumbleChk.checked = s.rumbleEnabled !== false;
-
-        const discBtn = document.getElementById('p-disc-' + slot);
-        if (discBtn) discBtn.disabled = !p.connected;
       }
-
-      document.getElementById('connected-pill').textContent = connCount + ' / ' + (state.maxPlayers || 4) + ' connected';
     }
 
-    function renderPairing() {
+    function renderPairing(force) {
+      const pendingList = (state && state.pendingApprovals) || [];
+      const pairedList = (state && state.pairedDevices) || [];
+      const apk = (state && state.apkShare) || {};
+      const sig = JSON.stringify([pendingList, pairedList, apk.enabled, apk.apkAvailable, apk.apkUrl, apk.sha256]);
+      if (!force && sig === lastPairingSig) {
+        renderApkShare(apk);
+        return;
+      }
+      lastPairingSig = sig;
+
       const pend = document.getElementById('pending-list');
       clearEl(pend);
-      const pendingList = (state && state.pendingApprovals) || [];
       if (!pendingList.length) {
         pend.appendChild(el('div', { class: 'muted', text: 'No pending manual pairing requests.' }));
       } else {
@@ -976,7 +1047,6 @@
 
       const paired = document.getElementById('paired-list');
       clearEl(paired);
-      const pairedList = (state && state.pairedDevices) || [];
       if (!pairedList.length) {
         paired.appendChild(el('div', { class: 'muted', text: 'No paired devices remembered yet.' }));
       } else {
@@ -1017,7 +1087,7 @@
         }
       }
 
-      renderApkShare((state && state.apkShare) || {});
+      renderApkShare(apk);
     }
 
     function renderApkShare(apk) {
@@ -1048,64 +1118,156 @@
       }
     }
 
-    function renderProfiles() {
-      const grid = document.getElementById('profiles-grid');
-      clearEl(grid);
+    function renderProfiles(force) {
       const list = (state && state.profiles) || [];
       const activeId = (state && state.activeProfile) || 'default';
+      const defaultId = (state && state.defaultProfile) || 'default';
       document.getElementById('profile-pill').textContent = 'Profile: ' + activeId;
 
+      if (renamingProfileId && !force) {
+        return;
+      }
+      const sig = JSON.stringify([activeId, defaultId, renamingProfileId, list]);
+      if (!force && sig === lastProfilesSig) return;
+      lastProfilesSig = sig;
+
+      const grid = document.getElementById('profiles-grid');
+      clearEl(grid);
+
       for (const prof of list) {
+        const isDefault = prof.id === defaultId;
+        const isRenaming = renamingProfileId === prof.id;
         const pills = (prof.players || []).map((ps, idx) =>
           el('span', { class: 'meta-tag', text: 'P' + (idx + 1) + ': ' + ps.outputMode }));
-        const acts = [
-          el('button', {
-            type: 'button', class: 'btn sm primary', text: prof.id === activeId ? 'Active' : 'Activate',
-            onClick: async () => {
-              try {
-                await apiPost('/api/profiles/apply', { id: prof.id });
-                showFlash('ok', 'Activated profile: ' + prof.name);
-              } catch (err) { showFlash('err', err.message); }
-            }
-          }),
-          el('button', {
-            type: 'button', class: 'btn sm', text: 'Export',
-            onClick: async () => {
-              try {
-                const data = await apiGet('/api/profiles/export/' + encodeURIComponent(prof.id));
-                const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-                const a = el('a', { href: URL.createObjectURL(blob), download: 'dualpad-' + prof.id + '.json' });
-                a.click();
-                setTimeout(() => URL.revokeObjectURL(a.href), 1500);
-              } catch (err) { showFlash('err', err.message); }
-            }
-          })
+
+        const badges = [
+          el('span', { class: 'pill ' + (prof.builtIn ? 'blue' : 'amber'), text: prof.builtIn ? 'Built-in' : 'Custom' })
         ];
-        if (!prof.builtIn) {
-          acts.push(el('button', {
-            type: 'button', class: 'btn sm danger', text: 'Delete',
-            onClick: async () => {
-              try {
-                await apiPost('/api/profiles/delete', { id: prof.id });
-                showFlash('ok', 'Deleted profile: ' + prof.name);
-              } catch (err) { showFlash('err', err.message); }
-            }
-          }));
-        }
-        grid.appendChild(el('div', { class: 'profile-card' + (prof.id === activeId ? ' active' : '') }, [
+        if (isDefault) badges.push(el('span', { class: 'pill green', text: 'Default' }));
+
+        const cardChildren = [
           el('div', { class: 'head', style: 'margin:0' }, [
             el('strong', { text: prof.name }),
-            el('span', { class: 'pill ' + (prof.builtIn ? 'blue' : 'amber'), text: prof.builtIn ? 'Built-in' : 'Custom' })
+            el('div', { class: 'row', style: 'gap:4px' }, badges)
           ]),
           el('div', { class: 'muted', text: prof.description || '' }),
-          el('div', { class: 'meta-strip', style: 'margin:0' }, pills),
-          el('div', { class: 'row' }, acts)
-        ]));
+          el('div', { class: 'meta-strip', style: 'margin:0' }, pills)
+        ];
+
+        if (isRenaming) {
+          const nameInp = el('input', {
+            type: 'text', maxlength: '64', value: renamingNameDraft, 'aria-label': 'Rename profile ' + prof.name,
+            onInput: (e) => { renamingNameDraft = e.target.value; }
+          });
+          const descInp = el('input', {
+            type: 'text', maxlength: '240', value: renamingDescDraft, placeholder: 'Optional description', 'aria-label': 'Profile description',
+            onInput: (e) => { renamingDescDraft = e.target.value; }
+          });
+          cardChildren.push(el('div', { class: 'field' }, [nameInp, descInp]));
+          cardChildren.push(el('div', { class: 'row' }, [
+            el('button', {
+              type: 'button', class: 'btn sm success', text: 'Save Name',
+              onClick: async () => {
+                try {
+                  const res = await apiPost('/api/profiles/rename', { id: prof.id, name: renamingNameDraft, description: renamingDescDraft });
+                  renamingProfileId = null;
+                  showFlash('ok', 'Renamed profile to: ' + res.profile.name);
+                  renderProfiles(true);
+                } catch (err) { showFlash('err', err.message); }
+              }
+            }),
+            el('button', {
+              type: 'button', class: 'btn sm', text: 'Cancel',
+              onClick: () => { renamingProfileId = null; renderProfiles(true); }
+            })
+          ]));
+        } else {
+          const acts = [
+            el('button', {
+              type: 'button', class: 'btn sm primary', text: prof.id === activeId ? 'Active' : 'Activate',
+              onClick: async () => {
+                try {
+                  await apiPost('/api/profiles/apply', { id: prof.id });
+                  showFlash('ok', 'Activated profile: ' + prof.name);
+                } catch (err) { showFlash('err', err.message); }
+              }
+            }),
+            el('button', {
+              type: 'button', class: 'btn sm', text: 'Duplicate',
+              onClick: async () => {
+                try {
+                  const res = await apiPost('/api/profiles/duplicate', { id: prof.id });
+                  showFlash('ok', 'Duplicated profile: ' + res.profile.name);
+                } catch (err) { showFlash('err', err.message); }
+              }
+            }),
+            el('button', {
+              type: 'button', class: 'btn sm', disabled: isDefault, text: isDefault ? 'Default' : 'Set Default',
+              onClick: async () => {
+                try {
+                  await apiPost('/api/profiles/default', { id: prof.id });
+                  showFlash('ok', 'Default profile set to: ' + prof.name);
+                } catch (err) { showFlash('err', err.message); }
+              }
+            }),
+            el('button', {
+              type: 'button', class: 'btn sm', text: 'Export',
+              onClick: async () => {
+                try {
+                  const data = await apiGet('/api/profiles/export/' + encodeURIComponent(prof.id));
+                  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+                  const a = el('a', { href: URL.createObjectURL(blob), download: 'dualpad-' + prof.id + '.json' });
+                  a.click();
+                  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+                } catch (err) { showFlash('err', err.message); }
+              }
+            })
+          ];
+          if (!prof.builtIn) {
+            acts.push(el('button', {
+              type: 'button', class: 'btn sm', text: 'Update from Current',
+              onClick: async () => {
+                try {
+                  const players = (state.players || []).map(p => p.settings);
+                  await apiPost('/api/profiles/update', { id: prof.id, players });
+                  showFlash('ok', 'Updated profile from current ports: ' + prof.name);
+                } catch (err) { showFlash('err', err.message); }
+              }
+            }));
+            acts.push(el('button', {
+              type: 'button', class: 'btn sm', text: 'Rename',
+              onClick: () => {
+                renamingProfileId = prof.id;
+                renamingNameDraft = prof.name;
+                renamingDescDraft = prof.description || '';
+                renderProfiles(true);
+              }
+            }));
+            acts.push(el('button', {
+              type: 'button', class: 'btn sm danger', text: 'Delete',
+              onClick: async () => {
+                try {
+                  await apiPost('/api/profiles/delete', { id: prof.id });
+                  showFlash('ok', 'Deleted profile: ' + prof.name);
+                } catch (err) { showFlash('err', err.message); }
+              }
+            }));
+          }
+          cardChildren.push(el('div', { class: 'row' }, acts));
+        }
+
+        grid.appendChild(el('div', {
+          class: 'profile-card' + (prof.id === activeId ? ' active' : ''),
+          'data-profile-id': prof.id
+        }, cardChildren));
       }
     }
 
-    function renderWindowsDevices(snap) {
+    function renderWindowsDevices(snap, force) {
       if (!snap) snap = (state && state.windowsDevices) || null;
+      const sig = JSON.stringify(snap);
+      if (!force && sig === lastDevicesSig) return;
+      lastDevicesSig = sig;
       const msg = document.getElementById('dev-status-msg');
       const body = document.getElementById('dev-table-body');
       clearEl(body);
@@ -1160,8 +1322,11 @@
       renderKmEditor();
     }
 
-    function renderKmEditor() {
+    function renderKmConflictsOnly() {
       const conflicts = (state && state.keymapConflicts) || [];
+      const sig = JSON.stringify(conflicts);
+      if (sig === lastConflictsSig) return;
+      lastConflictsSig = sig;
       const banner = document.getElementById('km-conflict-banner');
       if (conflicts.length) {
         banner.style.display = 'flex';
@@ -1169,6 +1334,10 @@
       } else {
         banner.style.display = 'none';
       }
+    }
+
+    function renderKmEditor() {
+      renderKmConflictsOnly();
       const grid = document.getElementById('km-grid');
       clearEl(grid);
       if (!kmDraft) return;
@@ -1199,10 +1368,16 @@
       }
     }
 
-    function renderDesktopAndDriver() {
+    function renderDesktopAndDriver(force) {
       if (!state) return;
       const d = state.desktop || {};
       const st = state.startup || {};
+      const diag = state.driverDiagnostic || {};
+      const consent = document.getElementById('chk-drv-consent').checked;
+      const sig = JSON.stringify([d, st, state.interfaces, state.activeIp, diag, consent]);
+      if (!force && sig === lastDesktopSig) return;
+      lastDesktopSig = sig;
+
       const chkWin = document.getElementById('chk-start-win');
       const chkMin = document.getElementById('chk-start-min');
       chkWin.checked = !!d.startWithWindows;
@@ -1222,7 +1397,6 @@
         }
       }
 
-      const diag = state.driverDiagnostic || {};
       const pill = document.getElementById('drv-status-pill');
       pill.textContent = diag.status || 'unknown';
       pill.className = 'pill ' + (diag.status === 'ready' ? 'green' : (diag.status === 'unsupportedPlatform' ? 'amber' : 'red'));
@@ -1232,7 +1406,6 @@
       document.getElementById('drv-sha').textContent = diag.expectedSha256 || '';
       const lnk = document.getElementById('drv-link');
       if (diag.releasePage) lnk.href = diag.releasePage;
-      const consent = document.getElementById('chk-drv-consent').checked;
       document.getElementById('btn-drv-install').disabled = !(consent && diag.canInstall);
     }
 
@@ -1243,13 +1416,13 @@
       vPill.textContent = state.vigemStatus || (state.vigemAvailable ? 'ViGEmBus Ready' : 'Keyboard Mode Only');
       vPill.className = 'pill ' + (state.driverError ? 'red' : (state.vigemAvailable ? 'green' : 'amber'));
 
-      renderAlerts();
+      renderAlerts(false);
       renderPlayers();
-      renderPairing();
-      renderProfiles();
-      renderWindowsDevices(state.windowsDevices);
-      renderDesktopAndDriver();
-      if (activeSection === 'keyboard') renderKmEditor();
+      renderPairing(false);
+      renderProfiles(false);
+      renderWindowsDevices(state.windowsDevices, false);
+      renderDesktopAndDriver(false);
+      renderKmConflictsOnly();
     }
 
     async function refreshWindowsDevices(force) {
@@ -1257,7 +1430,7 @@
         const snap = force
           ? await apiPost('/api/devices/windows/refresh', {})
           : await apiGet('/api/devices/windows?force=0');
-        renderWindowsDevices(snap);
+        renderWindowsDevices(snap, true);
       } catch (err) { showFlash('err', 'Device scan failed: ' + err.message); }
     }
 
@@ -1303,6 +1476,12 @@
           if (msg.event === 'state' && msg.payload) {
             state = Object.assign({}, state || {}, msg.payload);
             renderAll();
+          } else if (msg.event === 'telemetry' && msg.payload && Array.isArray(msg.payload.players) && state && Array.isArray(state.players)) {
+            for (const tp of msg.payload.players) {
+              const target = state.players[tp.slot - 1];
+              if (target) Object.assign(target, tp);
+            }
+            renderPlayersTelemetry();
           }
         } catch (e) {}
       };
@@ -1369,26 +1548,33 @@
         } catch (err) { showFlash('err', err.message); }
       });
 
+      document.getElementById('btn-prof-restore-default').addEventListener('click', async () => {
+        try {
+          const res = await apiPost('/api/profiles/restore-default', {});
+          showFlash('ok', 'Restored default profile: ' + ((res.profile && res.profile.name) || 'Default'));
+        } catch (err) { showFlash('err', err.message); }
+      });
+
       document.getElementById('btn-prof-save').addEventListener('click', async () => {
         const name = document.getElementById('prof-name').value.trim();
         const desc = document.getElementById('prof-desc').value.trim();
         if (!name) { showFlash('err', 'Enter a profile name first.'); return; }
-        const id = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || ('custom-' + Date.now());
         try {
           const players = (state.players || []).map(p => p.settings);
-          await apiPost('/api/profiles/save', { id, name, description: desc, builtIn: false, players });
+          const res = await apiPost('/api/profiles/save-as', { name, description: desc, players });
           document.getElementById('prof-name').value = '';
           document.getElementById('prof-desc').value = '';
-          showFlash('ok', 'Saved custom profile: ' + name);
+          showFlash('ok', 'Saved custom profile: ' + ((res.profile && res.profile.name) || name));
         } catch (err) { showFlash('err', err.message); }
       });
 
       document.getElementById('btn-prof-import').addEventListener('click', async () => {
         const raw = document.getElementById('prof-import-text').value;
+        const policy = document.getElementById('prof-import-policy').value || 'reject';
         try {
-          await apiPost('/api/profiles/import', { json: raw });
+          const res = await apiPost('/api/profiles/import', { json: raw, conflictPolicy: policy });
           document.getElementById('prof-import-text').value = '';
-          showFlash('ok', 'Imported profile JSON.');
+          showFlash('ok', 'Imported profile: ' + ((res.profile && res.profile.name) || 'OK'));
         } catch (err) { showFlash('err', err.message); }
       });
 
@@ -1439,7 +1625,7 @@
           const startMinimized = document.getElementById('chk-start-min').checked;
           const res = await apiPost('/api/desktop/settings', { startWithWindows, startMinimized });
           if (state) { state.desktop = res.desktop; state.startup = res.startup; }
-          renderDesktopAndDriver();
+          renderDesktopAndDriver(true);
         } catch (err) { showFlash('err', err.message); }
       }
       document.getElementById('chk-start-win').addEventListener('change', saveDesktopPrefs);
@@ -1450,7 +1636,7 @@
         catch (err) { showFlash('err', err.message); }
       });
 
-      document.getElementById('chk-drv-consent').addEventListener('change', renderDesktopAndDriver);
+      document.getElementById('chk-drv-consent').addEventListener('change', () => renderDesktopAndDriver(true));
       document.getElementById('btn-drv-install').addEventListener('click', async () => {
         const consent = document.getElementById('chk-drv-consent').checked;
         const msg = document.getElementById('drv-action-msg');
@@ -1464,7 +1650,7 @@
         try {
           const diag = await apiGet('/api/driver/status');
           if (state) state.driverDiagnostic = diag;
-          renderDesktopAndDriver();
+          renderDesktopAndDriver(true);
         } catch (err) { showFlash('err', err.message); }
       });
       document.getElementById('btn-drv-dismiss').addEventListener('click', async () => {

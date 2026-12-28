@@ -26,6 +26,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -176,12 +177,19 @@ def main():
 
         console_errors = []
         page_errors = []
+        allow_expected_409 = [False]
+
+        def on_console(m):
+            if m.type == "error":
+                if allow_expected_409[0] and "409 (Conflict)" in m.text:
+                    return
+                console_errors.append(m.text)
 
         with sync_playwright() as p:
             browser = launch_browser(p)
             context = browser.new_context(viewport={"width": 1280, "height": 720})
             page = context.new_page()
-            page.on("console", lambda m: console_errors.append(m.text) if m.type == "error" else None)
+            page.on("console", on_console)
             page.on("pageerror", lambda e: page_errors.append(str(e)))
 
             page.goto(f"http://127.0.0.1:{http_port}/", wait_until="networkidle")
@@ -214,18 +222,53 @@ def main():
             if shots_dir:
                 page.screenshot(path=str(shots_dir / "dashboard-4p.png"), full_page=True)
 
-            # 3. Game Profiles tab: 9 built-ins, PES activation, custom save/delete
+            # 3. Game Profiles tab: 9 built-ins, PES explicit rejection on Linux (no fallback),
+            #    Keyboard Multiplayer activation, "PES 2026" & "PES-2026" coexistence, inline rename, duplicate, default/restore, delete
             page.locator(".nav-tab[data-section='profiles']").click()
             expect(page.locator("#profiles-grid .profile-card")).to_have_count(9)
-            page.locator("#btn-apply-pes").click()
-            expect(page.locator("#profile-pill")).to_contain_text("pes-compat", timeout=4000)
-            page.locator("#prof-name").fill("PW Custom Profile")
-            page.locator("#prof-desc").fill("Playwright test")
+            allow_expected_409[0] = True
+            try:
+                page.locator("#btn-apply-pes").click()
+                expect(page.locator("#alert-stack .alert.err")).to_contain_text("ViGEmBus", timeout=4000)
+            finally:
+                allow_expected_409[0] = False
+            expect(page.locator("#profile-pill")).to_contain_text("default")
+            page.locator("#profiles-grid .profile-card[data-profile-id='keyboard-4p'] button:has-text('Activate')").click()
+            expect(page.locator("#profile-pill")).to_contain_text("keyboard-4p", timeout=4000)
+
+            page.locator("#prof-name").fill("PES 2026")
+            page.locator("#prof-desc").fill("Space name")
             page.locator("#btn-prof-save").click()
             expect(page.locator("#profiles-grid .profile-card")).to_have_count(10, timeout=4000)
+
+            page.locator("#prof-name").fill("PES-2026")
+            page.locator("#prof-desc").fill("Hyphen name")
+            page.locator("#btn-prof-save").click()
+            expect(page.locator("#profiles-grid .profile-card")).to_have_count(11, timeout=4000)
+
+            # Inline rename "PES 2026" -> "PES 2026 Renamed"
+            card_space = page.locator("#profiles-grid .profile-card:has-text('Space name')")
+            card_space.locator("button:has-text('Rename')").click()
+            card_space.locator("input[type='text']").first.fill("PES 2026 Renamed")
+            card_space.locator("button:has-text('Save Name')").click()
+            expect(page.locator("#profiles-grid")).to_contain_text("PES 2026 Renamed", timeout=4000)
+            expect(page.locator("#profiles-grid")).to_contain_text("PES-2026")
+
+            # Duplicate + Set Default + Restore Default
+            page.locator("#profiles-grid .profile-card:has-text('PES-2026') button:has-text('Duplicate')").click()
+            expect(page.locator("#profiles-grid .profile-card")).to_have_count(12, timeout=4000)
+            page.locator("#profiles-grid .profile-card[data-profile-id='keyboard-4p'] button:has-text('Set Default')").click()
+            expect(page.locator("#profiles-grid .profile-card[data-profile-id='keyboard-4p']")).to_contain_text("Default", timeout=4000)
+            page.locator("#btn-prof-restore-default").click()
+            expect(page.locator("#profile-pill")).to_contain_text("keyboard-4p", timeout=4000)
+
             if shots_dir:
                 page.screenshot(path=str(shots_dir / "profiles.png"), full_page=True)
-            page.locator("#profiles-grid .profile-card:has-text('PW Custom Profile') button:has-text('Delete')").click()
+
+            # Clean up all 3 custom cards
+            for _ in range(3):
+                page.locator("#profiles-grid .profile-card button:has-text('Delete')").first.click()
+                page.wait_for_timeout(150)
             expect(page.locator("#profiles-grid .profile-card")).to_have_count(9, timeout=4000)
 
             # 4. Windows Devices tab
@@ -285,6 +328,62 @@ def main():
             page.locator(".nav-tab[data-section='dashboard']").click()
             send_button_a(sock, udp_port, sid, s_key, 1)
             page.locator("#p-btns-1 .vbtn.on").first.wait_for(state="visible", timeout=4000)
+
+            # Live telemetry non-disruption check: stream ~50 Hz reports for ~2.5s
+            stop_stream = threading.Event()
+            stream_seq = [2]
+
+            def stream_reports():
+                deadline = time.monotonic() + 5.0
+                while not stop_stream.is_set() and time.monotonic() < deadline:
+                    s_n = stream_seq[0]
+                    stream_seq[0] = s_n + 1
+                    btns = 0x1000 if (s_n % 2 == 0) else 0x2000
+                    body = struct.pack(
+                        "<2sBBQIHBBhhhhB3s",
+                        MAGIC, PROTO_VER, MSG_INPUT_REPORT, sid, s_n,
+                        btns, (s_n * 7) % 256, (255 - s_n * 5) % 256,
+                        ((s_n * 919) % 40000) - 20000, ((s_n * 613) % 40000) - 20000, 0, 0, 0, b"\x00\x00\x00",
+                    )
+                    try:
+                        sock.sendto(body + hmac_tag16(s_key, body), ("127.0.0.1", udp_port))
+                    except OSError:
+                        break
+                    time.sleep(0.02)
+
+            stream_thr = threading.Thread(target=stream_reports, daemon=True)
+            stream_thr.start()
+            try:
+                # Dashboard slider focus & value preserved during live telemetry
+                dz = page.locator("#p-dz-1")
+                dz.focus()
+                dz.fill("35")
+                page.wait_for_timeout(650)
+                assert page.evaluate("() => document.activeElement && document.activeElement.id") == "p-dz-1", "#p-dz-1 lost focus during telemetry"
+                expect(dz).to_have_value("35")
+
+                # Profile name input focus & value preserved during live telemetry
+                page.locator(".nav-tab[data-section='profiles']").click()
+                pname = page.locator("#prof-name")
+                pname.focus()
+                pname.fill("Live Telemetry Check")
+                page.wait_for_timeout(650)
+                assert page.evaluate("() => document.activeElement && document.activeElement.id") == "prof-name", "#prof-name lost focus during telemetry"
+                expect(pname).to_have_value("Live Telemetry Check")
+
+                # Active key-capture state preserved during live telemetry and still captures key
+                page.locator(".nav-tab[data-section='keyboard']").click()
+                cap_btn = page.locator("#km-grid .km-row .km-key-btn").first
+                cap_btn.click()
+                expect(page.locator("#km-grid .km-key-btn.capturing")).to_have_count(1)
+                page.wait_for_timeout(650)
+                expect(page.locator("#km-grid .km-key-btn.capturing")).to_have_count(1)
+                page.keyboard.press("KeyK")
+                expect(page.locator("#km-grid .km-key-btn.capturing")).to_have_count(0)
+                assert cap_btn.inner_text().strip() == "K", f"Expected captured K during telemetry, got {cap_btn.inner_text()!r}"
+            finally:
+                stop_stream.set()
+                stream_thr.join(timeout=2.0)
 
             page.locator(".nav-tab[data-section='pair']").click()
             page.locator("#paired-list button:has-text('Disconnect')").first.click()
