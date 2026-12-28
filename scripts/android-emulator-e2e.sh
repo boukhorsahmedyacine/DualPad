@@ -358,7 +358,7 @@ echo "[8/15] Asserting observable analog L2 and R2 partial, full, and release...
 IFS=',' read -r L2_L L2_T L2_R L2_B < <(canvas_val L2)
 L2_X=$(( (L2_L + L2_R) / 2 ))
 L2_START_Y=$(( L2_T + ((L2_B - L2_T) * 35) / 100 ))
-L2_END_Y=$(( L2_B - 1 ))
+L2_END_Y=$(( L2_B + 40 ))
 reset_recent
 adb shell input swipe "$L2_X" "$L2_START_Y" "$L2_X" "$L2_END_Y" 450
 sleep 0.3
@@ -376,7 +376,7 @@ PY
 IFS=',' read -r R2_L R2_T R2_R R2_B < <(canvas_val R2)
 R2_X=$(( (R2_L + R2_R) / 2 ))
 R2_START_Y=$(( R2_T + ((R2_B - R2_T) * 35) / 100 ))
-R2_END_Y=$(( R2_B - 1 ))
+R2_END_Y=$(( R2_B + 40 ))
 reset_recent
 adb shell input swipe "$R2_X" "$R2_START_Y" "$R2_X" "$R2_END_Y" 450
 sleep 0.3
