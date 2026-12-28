@@ -1,6 +1,6 @@
 @echo off
 setlocal EnableExtensions
-title DualPad PC v1.1.0 - 2-Player Authenticated Wi-Fi Gamepad Hub
+title DualPad PC v1.2.0-beta.1 - 4-Player Authenticated Wi-Fi Gamepad Hub
 cd /d "%~dp0"
 
 set "EXE_PATH=%~dp0dualpad-pc.exe"
@@ -48,12 +48,13 @@ if exist "target\release\dualpad-pc.exe" (
 popd
 
 :run_exe
-echo Starting DualPad PC v1.1.0...
-"%EXE_PATH%"
+echo Starting DualPad PC v1.2.0-beta.1...
+if "%NO_WINDOW%"=="1" goto :run_wait
+start "" "%EXE_PATH%" %*
+exit /b 0
+
+:run_wait
+"%EXE_PATH%" %*
 set "RUN_RC=%ERRORLEVEL%"
-if not "%RUN_RC%"=="0" (
-  echo.
-  echo DualPad exited with code %RUN_RC%.
-  if not "%NO_WINDOW%"=="1" pause
-)
+if not "%RUN_RC%"=="0" echo DualPad exited with code %RUN_RC%.
 exit /b %RUN_RC%

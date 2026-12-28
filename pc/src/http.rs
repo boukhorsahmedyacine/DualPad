@@ -1,4 +1,5 @@
 use crate::network::{file_sha256_hex, render_qr_svg};
+use crate::profiles::GameProfile;
 use crate::protocol::NOTICE_MANUAL_DISCONNECT;
 use crate::session::{AppState, PlayerSettingsPatch};
 use axum::body::Body;
@@ -292,11 +293,30 @@ async fn api_update_player(
     }
 }
 
-async fn api_swap_players(State(state): State<Arc<AppState>>) -> Response {
-    match state.swap_players().await {
-        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
-        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct SwapRequest {
+    from: Option<usize>,
+    to: Option<usize>,
+}
+
+async fn api_swap_players(
+    State(state): State<Arc<AppState>>,
+    body: Option<Json<SwapRequest>>,
+) -> Response {
+    let (from, to) = match body {
+        Some(Json(req)) => (req.from.unwrap_or(1), req.to.unwrap_or(2)),
+        None => (1, 2),
+    };
+    match state.swap_or_move_slots(from, to).await {
+        Ok(()) => Json(serde_json::json!({ "ok": true, "from": from, "to": to })).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }
+}
+
+async fn api_disconnect_all(State(state): State<Arc<AppState>>) -> Response {
+    state.disconnect_all().await;
+    Json(serde_json::json!({ "ok": true })).into_response()
 }
 
 async fn api_test_rumble(State(state): State<Arc<AppState>>, Path(slot): Path<usize>) -> Response {
@@ -314,6 +334,233 @@ async fn api_disconnect_player(
         Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
         Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }
+}
+
+async fn api_profiles_list(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let (active, profiles) = state.list_profiles();
+    Json(serde_json::json!({ "activeProfile": active, "profiles": profiles }))
+}
+
+#[derive(Deserialize)]
+struct ProfileIdReq {
+    id: String,
+}
+
+async fn api_profiles_apply(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<ProfileIdReq>,
+) -> Response {
+    match state.apply_profile(&body.id).await {
+        Ok(p) => Json(serde_json::json!({ "ok": true, "profile": p })).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn api_profiles_save(
+    State(state): State<Arc<AppState>>,
+    Json(profile): Json<GameProfile>,
+) -> Response {
+    match state.save_custom_profile(profile) {
+        Ok(p) => Json(serde_json::json!({ "ok": true, "profile": p })).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn api_profiles_delete(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<ProfileIdReq>,
+) -> Response {
+    match state.delete_custom_profile(&body.id) {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct ProfileImportReq {
+    json: String,
+}
+
+async fn api_profiles_import(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<ProfileImportReq>,
+) -> Response {
+    match state.import_profile_json(&body.json) {
+        Ok(p) => Json(serde_json::json!({ "ok": true, "profile": p })).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn api_profiles_export(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    let (_, profiles) = state.list_profiles();
+    if let Some(p) = profiles.into_iter().find(|p| p.id == id) {
+        Json(serde_json::json!(p)).into_response()
+    } else {
+        json_err(StatusCode::NOT_FOUND, "Profile not found")
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct DevicesQuery {
+    force: Option<u8>,
+}
+
+async fn api_devices_windows(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<DevicesQuery>,
+) -> Json<serde_json::Value> {
+    let force = q.force.unwrap_or(0) != 0;
+    let snap = tokio::task::spawn_blocking(move || state.scan_windows_devices(force))
+        .await
+        .unwrap_or_else(|_| crate::devices::DeviceScanSnapshot {
+            supported: false,
+            platform: std::env::consts::OS.to_string(),
+            devices: Vec::new(),
+            last_refresh_epoch_ms: 0,
+            message: Some("Device scan task failed".to_string()),
+        });
+    Json(serde_json::json!(snap))
+}
+
+async fn api_devices_windows_refresh(
+    State(state): State<Arc<AppState>>,
+) -> Json<serde_json::Value> {
+    let snap = tokio::task::spawn_blocking(move || state.scan_windows_devices(true))
+        .await
+        .unwrap_or_else(|_| crate::devices::DeviceScanSnapshot {
+            supported: false,
+            platform: std::env::consts::OS.to_string(),
+            devices: Vec::new(),
+            last_refresh_epoch_ms: 0,
+            message: Some("Device scan task failed".to_string()),
+        });
+    Json(serde_json::json!(snap))
+}
+
+async fn api_devices_joycpl(State(state): State<Arc<AppState>>) -> Response {
+    match state.open_joy_cpl() {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn api_driver_status(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    Json(serde_json::json!(state.driver_diagnostic()))
+}
+
+#[derive(Deserialize)]
+struct DriverInstallReq {
+    consent: bool,
+}
+
+async fn api_driver_install(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<DriverInstallReq>,
+) -> Response {
+    let st = state.clone();
+    let res = tokio::task::spawn_blocking(move || st.install_vigem_with_consent(body.consent))
+        .await
+        .unwrap_or_else(|e| Err(format!("Driver setup task failed: {e}")));
+    match res {
+        Ok(outcome) => Json(serde_json::json!(outcome)).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct DriverDismissReq {
+    dismissed: bool,
+}
+
+async fn api_driver_dismiss(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<DriverDismissReq>,
+) -> Response {
+    match state.set_desktop_settings(None, None, Some(body.dismissed)) {
+        Ok((prefs, _)) => Json(serde_json::json!({ "ok": true, "desktop": prefs })).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn api_desktop_get(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let (prefs, startup) = state.desktop_settings();
+    Json(serde_json::json!({ "desktop": prefs, "startup": startup }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DesktopPatchReq {
+    start_with_windows: Option<bool>,
+    start_minimized: Option<bool>,
+    driver_prompt_dismissed: Option<bool>,
+}
+
+async fn api_desktop_post(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<DesktopPatchReq>,
+) -> Response {
+    match state.set_desktop_settings(
+        body.start_with_windows,
+        body.start_minimized,
+        body.driver_prompt_dismissed,
+    ) {
+        Ok((prefs, startup)) => {
+            Json(serde_json::json!({ "ok": true, "desktop": prefs, "startup": startup }))
+                .into_response()
+        }
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn api_diagnostics_get(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "platform": std::env::consts::OS,
+        "entries": state.diagnostics.recent(150),
+        "driver": state.driver_diagnostic(),
+        "players": state.snapshot_players(),
+    }))
+}
+
+async fn api_diagnostics_clear(State(state): State<Arc<AppState>>) -> Response {
+    state.diagnostics.clear();
+    Json(serde_json::json!({ "ok": true })).into_response()
+}
+
+async fn api_diagnostics_export(State(state): State<Arc<AppState>>) -> Response {
+    let payload = serde_json::json!({
+        "app": "DualPad",
+        "version": env!("CARGO_PKG_VERSION"),
+        "platform": std::env::consts::OS,
+        "driver": state.driver_diagnostic(),
+        "windowsDevices": state.cached_windows_devices(),
+        "players": state.snapshot_players(),
+        "entries": state.diagnostics.recent(500),
+    });
+    match serde_json::to_string_pretty(&payload) {
+        Ok(json) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "application/json; charset=utf-8"),
+                (
+                    header::CONTENT_DISPOSITION,
+                    "attachment; filename=\"dualpad-diagnostics.json\"",
+                ),
+            ],
+            json,
+        )
+            .into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn api_app_shutdown(State(state): State<Arc<AppState>>) -> Response {
+    state.request_shutdown();
+    Json(serde_json::json!({ "ok": true, "message": "Shutting down DualPad PC..." }))
+        .into_response()
 }
 
 async fn ws_handler(
@@ -353,7 +600,6 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
                     }
                 }
                 Err(RecvError::Lagged(_)) => {
-                    // Resynchronize lagged dashboard client with latest authoritative snapshot.
                     let snap = serde_json::json!({
                         "event": "state",
                         "payload": state_for_send.state_payload(),
@@ -394,6 +640,7 @@ pub fn build_admin_router(state: Arc<AppState>) -> Router {
         .route("/api/pair/reject", post(api_pair_reject))
         .route("/api/devices/forget", post(api_forget_device))
         .route("/api/apk/share", post(api_apk_share))
+        .route("/api/players/disconnect-all", post(api_disconnect_all))
         .route("/api/players/{slot}", post(api_update_player))
         .route("/api/players/{slot}/rumble", post(api_test_rumble))
         .route(
@@ -401,8 +648,29 @@ pub fn build_admin_router(state: Arc<AppState>) -> Router {
             post(api_disconnect_player),
         )
         .route("/api/swap", post(api_swap_players))
+        .route("/api/profiles", get(api_profiles_list))
+        .route("/api/profiles/apply", post(api_profiles_apply))
+        .route("/api/profiles/save", post(api_profiles_save))
+        .route("/api/profiles/delete", post(api_profiles_delete))
+        .route("/api/profiles/import", post(api_profiles_import))
+        .route("/api/profiles/export/{id}", get(api_profiles_export))
+        .route("/api/devices/windows", get(api_devices_windows))
+        .route(
+            "/api/devices/windows/refresh",
+            post(api_devices_windows_refresh),
+        )
+        .route("/api/devices/windows/joycpl", post(api_devices_joycpl))
+        .route("/api/driver/status", get(api_driver_status))
+        .route("/api/driver/install", post(api_driver_install))
+        .route("/api/driver/dismiss", post(api_driver_dismiss))
+        .route("/api/desktop/settings", get(api_desktop_get))
+        .route("/api/desktop/settings", post(api_desktop_post))
+        .route("/api/diagnostics", get(api_diagnostics_get))
+        .route("/api/diagnostics/clear", post(api_diagnostics_clear))
+        .route("/api/diagnostics/export", get(api_diagnostics_export))
+        .route("/api/app/shutdown", post(api_app_shutdown))
         .route("/ws", get(ws_handler))
-        .layer(DefaultBodyLimit::max(64 * 1024))
+        .layer(DefaultBodyLimit::max(128 * 1024))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             admin_security_middleware,
