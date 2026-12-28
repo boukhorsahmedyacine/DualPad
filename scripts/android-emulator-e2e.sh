@@ -16,6 +16,9 @@ cleanup() {
     kill "$PC_PID" 2>/dev/null || true
     wait "$PC_PID" 2>/dev/null || true
   fi
+  if declare -F sanitize_dir >/dev/null 2>&1; then
+    sanitize_dir || true
+  fi
   rm -rf "$CFG_DIR"
 }
 trap cleanup EXIT
@@ -49,10 +52,43 @@ adb shell settings put global animator_duration_scale 0 || true
 adb logcat -c || true
 adb install -r "$APK_PATH"
 
+sanitize_file() {
+  local f="$1"
+  [[ -f "$f" ]] || return 0
+  python3 - "$f" "${CODE:-}" "${TOKEN:-}" <<'PY'
+import sys
+path, code, token = sys.argv[1], sys.argv[2], sys.argv[3]
+data = open(path, "r", encoding="utf-8", errors="replace").read()
+changed = False
+if code and code in data:
+    data = data.replace(code, "[REDACTED_PAIRING_CODE]")
+    changed = True
+if token and token in data:
+    data = data.replace(token, "[REDACTED_ADMIN_TOKEN]")
+    changed = True
+if changed:
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(data)
+PY
+}
+
+sanitize_dir() {
+  [[ -d "$LOG_DIR" ]] || return 0
+  local f
+  for f in "$LOG_DIR"/*; do
+    [[ -f "$f" ]] || continue
+    case "$f" in
+      *.png|*.jpg|*.jpeg|*.apk|*.zip) continue ;;
+      *) sanitize_file "$f" ;;
+    esac
+  done
+}
+
 dump_ui() {
   local name="$1"
   adb shell uiautomator dump /sdcard/window_dump.xml >/dev/null
   adb pull /sdcard/window_dump.xml "$LOG_DIR/${name}.xml" >/dev/null
+  sanitize_file "$LOG_DIR/${name}.xml"
 }
 
 hide_ime() {
@@ -108,7 +144,11 @@ done
 echo "[4/9] Requesting live 6-digit manual pairing code from PC Hub..."
 MANUAL_JSON="$(curl -fsS -X POST -H "X-DualPad-Token: $TOKEN" -H "Content-Type: application/json" http://127.0.0.1:3459/api/pair/manual)"
 CODE="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["code"])' <<<"$MANUAL_JSON")"
-echo "Generated manual code: $CODE"
+if [[ ! "$CODE" =~ ^[0-9]{6}$ ]]; then
+  echo "ERROR: PC Hub did not return a valid 6-digit pairing code" >&2
+  exit 1
+fi
+echo "Manual pairing code received (value redacted from logs)."
 
 # Scroll back to top if needed and enter host + code
 adb shell input swipe 540 500 540 1600 300
@@ -227,8 +267,17 @@ python3 -c 'import json,sys; d=json.load(sys.stdin); assert not d["players"][0][
 echo "Manual disconnect persistence verified after 12 seconds."
 
 adb logcat -d >"$LOG_DIR/logcat.txt"
+sanitize_dir
+if [[ -n "$CODE" ]] && grep -rqF "$CODE" "$LOG_DIR" 2>/dev/null; then
+  echo "ERROR: Pairing code leaked into emulator logs/UI dumps!" >&2
+  exit 1
+fi
+if [[ -n "$TOKEN" ]] && grep -rqF "$TOKEN" "$LOG_DIR" 2>/dev/null; then
+  echo "ERROR: Admin token leaked into emulator logs/UI dumps!" >&2
+  exit 1
+fi
 if grep -E "FATAL EXCEPTION|ANR in com\.dualpad\.controller" "$LOG_DIR/logcat.txt"; then
   echo "ERROR: Crash or ANR detected in logcat!" >&2
   exit 1
 fi
-echo "SUCCESS: Android emulator E2E lifecycle, pairing, pause/resume, and manual disconnect checks passed with zero crashes/ANRs."
+echo "SUCCESS: Android emulator E2E lifecycle, pairing, pause/resume, manual disconnect, and credential-redaction checks passed with zero crashes/ANRs."
