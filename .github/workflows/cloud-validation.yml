@@ -47,11 +47,17 @@ jobs:
       - name: Create & boot headless Android API 34 KVM emulator and run E2E
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           echo "no" | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd \
             --force \
             --name dualpad-api34 \
+            --path "$ANDROID_AVD_HOME/dualpad-api34.avd" \
             --package "system-images;android-34;default;x86_64" \
             --device pixel_6
+          ls -la "$ANDROID_AVD_HOME"
+          echo "AVDs visible to emulator:"
+          "$ANDROID_HOME/emulator/emulator" -list-avds
           "$ANDROID_HOME/emulator/emulator" \
             -avd dualpad-api34 \
             -no-snapshot \
@@ -66,10 +72,9 @@ jobs:
           EMU_PID=$!
           trap 'kill $EMU_PID 2>/dev/null || true' EXIT
 
-          adb wait-for-device
-          echo "Waiting for sys.boot_completed=1..."
+          echo "Waiting for emulator device and sys.boot_completed=1..."
           BOOTED=0
-          for _ in $(seq 1 120); do
+          for _ in $(seq 1 150); do
             if ! kill -0 "$EMU_PID" 2>/dev/null; then
               echo "ERROR: Emulator process exited unexpectedly during boot" >&2
               cat emulator-boot.log >&2 || true
