@@ -15,7 +15,10 @@ exit /b 1
 
 :check_cargo
 set "PATH=%USERPROFILE%\.cargo\bin;%PATH%"
-if exist "C:\gcc\bin" set "PATH=C:\gcc\bin;%PATH%"
+if exist "C:\gcc\bin" (
+  set "PATH=C:\gcc\bin;%PATH%"
+  if not defined RUSTFLAGS set "RUSTFLAGS=-C link-self-contained=yes"
+)
 
 where cargo >nul 2>nul
 if not errorlevel 1 goto :do_build

@@ -263,9 +263,10 @@ pub fn resolve_apk_path_from(
         }
     }
 
-    const APK_NAMES: [&str; 7] = [
+    const APK_NAMES: [&str; 8] = [
         "DualPad.apk",
         "DualPad-v1.2.0-beta.1.apk",
+        "DualPad-v1.2.0-beta.1-dev-signed.apk",
         "DualPad-v1.2.0.apk",
         "DualPad-v1.2.0-dev-signed.apk",
         "DualPad-v1.1.0-beta.1.apk",
@@ -273,13 +274,17 @@ pub fn resolve_apk_path_from(
         "DualPad-v1.1.0-dev-signed.apk",
     ];
 
+    let mut search_dirs: Vec<PathBuf> = Vec::new();
     let mut candidates = Vec::new();
     if let Some(exe) = exe_path {
         if let Some(dir) = exe.parent() {
+            search_dirs.push(dir.to_path_buf());
             for name in APK_NAMES {
                 candidates.push(dir.join(name));
             }
             if let Some(parent) = dir.parent() {
+                search_dirs.push(parent.join("android"));
+                search_dirs.push(parent.to_path_buf());
                 for name in APK_NAMES {
                     candidates.push(parent.join("android").join(name));
                 }
@@ -290,6 +295,8 @@ pub fn resolve_apk_path_from(
         }
     }
     if let Some(cur) = cwd {
+        search_dirs.push(cur.to_path_buf());
+        search_dirs.push(cur.join("android"));
         for name in APK_NAMES {
             candidates.push(cur.join(name));
         }
@@ -311,9 +318,39 @@ pub fn resolve_apk_path_from(
         }
     }
 
-    candidates
+    if let Some(found) = candidates
         .into_iter()
         .find(|p| is_valid_apk_file(p) && !is_unsigned_apk_name(p))
+    {
+        return Some(found);
+    }
+
+    // Fallback: scan search directories for any valid signed DualPad*.apk (handles future beta/dev-signed names)
+    for dir in search_dirs {
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            let mut matched: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .map(|n| {
+                            let lower = n.to_ascii_lowercase();
+                            lower.starts_with("dualpad") && lower.ends_with(".apk")
+                        })
+                        .unwrap_or(false)
+                        && is_valid_apk_file(p)
+                        && !is_unsigned_apk_name(p)
+                })
+                .collect();
+            matched.sort();
+            if let Some(first) = matched.into_iter().next() {
+                return Some(first);
+            }
+        }
+    }
+
+    None
 }
 
 pub fn resolve_apk_path() -> Option<PathBuf> {

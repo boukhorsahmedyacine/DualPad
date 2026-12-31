@@ -17,9 +17,11 @@ Turn **up to 4 Android phones simultaneously** into **Xbox 360** or **DualShock 
 
 ## Quick Start
 
-1. Extract `DualPad-v1.2.0-beta.1-testing.zip` and verify `SHA256SUMS.txt`.
-2. Double-click `windows\start.bat` (no Rust toolchain required). Your browser opens `http://127.0.0.1:3459`.
-3. Install `android\DualPad.apk` (development-signed beta APK) via USB or **Pair & APK → Wi-Fi APK → Enable 10-Min APK Share**.
+> **No Rust or Android SDK needed!** Download the ready-to-run package from [**GitHub Releases**](https://github.com/boukhorsahmedyacine/DualPad/releases/latest) instead of clicking *Code → Download ZIP*.
+
+1. Download and extract **`DualPad-v1.2.0-Windows-Android.zip`** from [Releases](https://github.com/boukhorsahmedyacine/DualPad/releases/latest) (optionally verify `SHA256SUMS.txt`).
+2. Double-click `windows\start.bat` (or `windows\dualpad-pc.exe`). Your browser opens `http://127.0.0.1:3459`.
+3. Install `android\DualPad.apk` via USB or **Pair & APK → Wi-Fi APK → Enable 10-Min APK Share**.
 4. Pair up to 4 phones via single-use QR or 6-digit manual code with PC approval.
 5. **Optional for Xbox 360 / DualShock 4 modes:** Install ViGEmBus v1.22.0 manually or via **Desktop & Diagnostics → ViGEmBus Setup Assistant** (explicit consent + SHA-256 + Authenticode verification).
 
