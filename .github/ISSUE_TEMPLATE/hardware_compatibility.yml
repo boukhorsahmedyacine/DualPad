@@ -1,0 +1,50 @@
+name: Hardware Compatibility Report
+description: Share real Windows, Android, ViGEmBus, DS4, or PES/game compatibility results for DualPad v1.2.0-beta.1
+title: "[Hardware]: "
+labels: ["hardware-validation"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: DualPad Version
+      placeholder: v1.2.0-beta.1
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: Hardware & Software Setup
+      placeholder: |
+        PC: Windows 11 23H2, ViGEmBus 1.22.0
+        Phones: Phone 1 (Android 14), Phone 2 (Android 13), ...
+        Game / Tool: e.g. PES 2021 / eFootball / FIFA / joy.cpl
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Profile / Controller Mode Tested
+      options:
+        - Default (4x Xbox 360)
+        - DualShock 4 (4x DS4)
+        - PES Compatibility Mode (P1/P3 Xbox, P2/P4 DS4)
+        - Keyboard 4P
+        - Mixed / Custom
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist (tick what worked on real hardware)
+      options:
+        - label: Windows system tray & hidden console work cleanly (incl. Explorer restart)
+        - label: Live Windows Devices scanner matches XInput indices accurately
+        - label: 4 phones paired and operated simultaneously over real Wi-Fi
+        - label: Xbox 360 & DualShock 4 live switching worked without stuck inputs
+        - label: Game recognized distinct controllers (e.g. PES Compatibility Mode)
+        - label: Sustained rumble & zero-motor cancellation worked on Android
+        - label: Analog triggers, turbo, floating stick, volume keys, & back guard worked
+        - label: Camera QR scanning worked smoothly
+  - type: textarea
+    id: notes
+    attributes:
+      label: Issues, Latency Observations, or Notes
+      description: Please do NOT include pairing codes, tokens, or device keys.

@@ -1,0 +1,106 @@
+name: Cloud Validation (Android Emulator E2E)
+
+on:
+  push:
+    branches: [ "feat/**" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android-emulator-e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Check KVM availability & configure udev permissions
+        run: |
+          if [[ -e /dev/kvm ]]; then
+            echo "KVM device found"
+            ls -la /dev/kvm
+            sudo chmod 666 /dev/kvm || true
+          else
+            echo "ERROR: /dev/kvm unavailable on runner" >&2
+            exit 1
+          fi
+      - name: Install Android dependencies
+        run: sudo apt-get update && sudo apt-get install -y libzxing-core-java curl python3
+      - name: Build dualpad-test-harness debug binary
+        working-directory: pc
+        run: cargo build --locked --features test-harness --bin dualpad-test-harness
+      - name: Install Android SDK 34, Build Tools 35.0.0, emulator & system image
+        run: |
+          (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-34" \
+            "build-tools;35.0.0" \
+            "platform-tools" \
+            "emulator" \
+            "system-images;android-34;default;x86_64" >/dev/null
+      - name: Build dev-signed testing APK
+        run: bash scripts/build-apk.sh --dev-sign --out dist/DualPad-v1.2.0-beta.1/android/DualPad.apk
+      - name: Create & boot headless Android API 34 KVM emulator and run E2E
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "no" | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd \
+            --force \
+            --name dualpad-api34 \
+            --path "$ANDROID_AVD_HOME/dualpad-api34.avd" \
+            --package "system-images;android-34;default;x86_64" \
+            --device pixel_6
+          ls -la "$ANDROID_AVD_HOME"
+          echo "AVDs visible to emulator:"
+          "$ANDROID_HOME/emulator/emulator" -list-avds
+          "$ANDROID_HOME/emulator/emulator" \
+            -avd dualpad-api34 \
+            -no-snapshot \
+            -wipe-data \
+            -no-window \
+            -no-audio \
+            -no-boot-anim \
+            -no-metrics \
+            -gpu swiftshader_indirect \
+            -memory 2048 \
+            >emulator-boot.log 2>&1 &
+          EMU_PID=$!
+          trap 'kill $EMU_PID 2>/dev/null || true' EXIT
+
+          echo "Waiting for emulator device and sys.boot_completed=1..."
+          BOOTED=0
+          for _ in $(seq 1 150); do
+            if ! kill -0 "$EMU_PID" 2>/dev/null; then
+              echo "ERROR: Emulator process exited unexpectedly during boot" >&2
+              cat emulator-boot.log >&2 || true
+              exit 1
+            fi
+            if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == "1" ]]; then
+              BOOTED=1
+              break
+            fi
+            sleep 2
+          done
+          if [[ "$BOOTED" -ne 1 ]]; then
+            echo "ERROR: Emulator failed to finish booting" >&2
+            cat emulator-boot.log >&2 || true
+            exit 1
+          fi
+          adb shell input keyevent 82 || true
+          bash scripts/android-emulator-e2e.sh \
+            pc/target/debug/dualpad-test-harness \
+            dist/DualPad-v1.2.0-beta.1/android/DualPad.apk \
+            emulator-e2e-logs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: android-emulator-e2e-logs
+          path: |
+            emulator-e2e-logs/
+            emulator-boot.log
+          if-no-files-found: ignore

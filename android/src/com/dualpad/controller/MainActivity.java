@@ -5,7 +5,6 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
-import android.net.Uri;
 import android.os.Bundle;
 import android.text.InputType;
 import android.view.Gravity;
@@ -23,14 +22,18 @@ public class MainActivity extends Activity {
     private static final int REQ_QR = 200;
     private EditText ipInput;
     private EditText portInput;
+    private EditText codeInput;
     private Spinner slotSpinner;
     private Spinner styleSpinner;
     private Spinner layoutSpinner;
+    private Button reconnectBtn;
     private SharedPreferences prefs;
+    private float density;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        density = getResources().getDisplayMetrics().density;
         prefs = getSharedPreferences("dualpad_prefs", MODE_PRIVATE);
 
         ScrollView scroll = new ScrollView(this);
@@ -38,73 +41,112 @@ public class MainActivity extends Activity {
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(56, 72, 56, 72);
+        int pad = dp(22);
+        root.setPadding(pad, dp(28), pad, dp(28));
         scroll.addView(root);
 
         TextView title = new TextView(this);
         title.setText("DualPad");
-        title.setTextSize(32f);
+        title.setTextSize(30f);
         title.setTextColor(Color.WHITE);
         title.setGravity(Gravity.CENTER);
         title.getPaint().setFakeBoldText(true);
         root.addView(title);
 
         TextView sub = new TextView(this);
-        sub.setText("2-Player Wi-Fi Gamepad (Blur · FIFA · PES · Fighting)");
-        sub.setTextSize(13.5f);
+        sub.setText("v1.2.0-beta.1 · Authenticated 4-Player Wi-Fi Gamepad");
+        sub.setTextSize(13f);
         sub.setTextColor(0xFF94A3B8);
         sub.setGravity(Gravity.CENTER);
-        sub.setPadding(0, 8, 0, 44);
+        sub.setPadding(0, dp(4), 0, dp(20));
         root.addView(sub);
 
-        // Primary QR Scan Button
-        Button scanBtn = makeButton("📷  SCAN PC QR CODE", 0xFF0EA5E9);
+        Button scanBtn = makeButton("SCAN PC QR CODE", 0xFF0EA5E9);
+        scanBtn.setContentDescription("dualpad_scan_btn");
         scanBtn.setOnClickListener(v -> startActivityForResult(new Intent(this, QrScannerActivity.class), REQ_QR));
         root.addView(scanBtn);
 
-        addSpacer(root, 36);
-        root.addView(makeLabel("PC Wi-Fi IP Address"));
-        ipInput = makeInput(prefs.getString("host", "192.168.1.100"), "e.g. 10.193.39.22");
+        addSpacer(root, dp(12));
+        reconnectBtn = makeButton("RECONNECT LAST PAIRED PC", 0xFF16A34A);
+        reconnectBtn.setContentDescription("dualpad_reconnect_btn");
+        reconnectBtn.setOnClickListener(v -> launchReconnect());
+        root.addView(reconnectBtn);
+
+        addSpacer(root, dp(20));
+        root.addView(makeLabel("PC Wi-Fi IP Address or Hostname"));
+        ipInput = makeInput(prefs.getString("host", ""), "e.g. 192.168.1.50");
+        ipInput.setContentDescription("dualpad_ip");
         root.addView(ipInput);
 
-        addSpacer(root, 18);
+        addSpacer(root, dp(10));
         root.addView(makeLabel("UDP Port"));
         portInput = makeInput(String.valueOf(prefs.getInt("port", 3460)), "3460");
+        portInput.setContentDescription("dualpad_port");
         portInput.setInputType(InputType.TYPE_CLASS_NUMBER);
         root.addView(portInput);
 
-        addSpacer(root, 18);
-        root.addView(makeLabel("Player Slot"));
-        slotSpinner = makeSpinner(new String[]{"Auto-Assign (P1 / P2)", "Player 1", "Player 2"});
-        slotSpinner.setSelection(prefs.getInt("slot", 0));
+        addSpacer(root, dp(10));
+        root.addView(makeLabel("6-Digit Manual Pairing Code (from PC Dashboard)"));
+        codeInput = makeInput("", "e.g. 482913");
+        codeInput.setContentDescription("dualpad_code");
+        codeInput.setInputType(InputType.TYPE_CLASS_NUMBER);
+        root.addView(codeInput);
+
+        addSpacer(root, dp(10));
+        root.addView(makeLabel("Preferred Player Slot"));
+        slotSpinner = makeSpinner(new String[]{
+                "Auto-Assign (Recommended)",
+                "Port 1 (Player 1)",
+                "Port 2 (Player 2)",
+                "Port 3 (Player 3)",
+                "Port 4 (Player 4)"
+        });
+        slotSpinner.setContentDescription("dualpad_slot_spinner");
+        slotSpinner.setSelection(clampInt(prefs.getInt("slot", 0), 0, ProtocolV11.MAX_PLAYERS));
         root.addView(slotSpinner);
 
-        addSpacer(root, 18);
+        addSpacer(root, dp(10));
         root.addView(makeLabel("Button Style"));
         styleSpinner = makeSpinner(new String[]{"PlayStation (△ ○ × □)", "Xbox (Y B A X)"});
-        styleSpinner.setSelection(prefs.getInt("style", 0));
+        styleSpinner.setSelection(clampInt(prefs.getInt("style", 0), 0, 1));
         root.addView(styleSpinner);
 
-        addSpacer(root, 18);
+        addSpacer(root, dp(10));
         root.addView(makeLabel("Controller Layout"));
         layoutSpinner = makeSpinner(new String[]{
                 "Full Dual-Stick (FIFA / PES / GTA)",
                 "Racing Mode (Blur + Gyro Option)",
-                "Fighting / Arcade (Big D-Pad)"
+                "Fighting / Arcade (8-Way D-Pad)"
         });
-        layoutSpinner.setSelection(prefs.getInt("layout", 0));
+        layoutSpinner.setSelection(clampInt(prefs.getInt("layout", 0), 0, 2));
         root.addView(layoutSpinner);
 
-        addSpacer(root, 36);
-        Button connectBtn = makeButton("🎮  START GAMEPAD", 0xFF6366F1);
-        connectBtn.setOnClickListener(v -> launchGamepad(
-                ipInput.getText().toString().trim(),
-                parsePort(portInput.getText().toString().trim()),
-                slotSpinner.getSelectedItemPosition()
-        ));
+        addSpacer(root, dp(18));
+        Button connectBtn = makeButton("PAIR WITH CODE", 0xFF6366F1);
+        connectBtn.setContentDescription("dualpad_pair_btn");
+        connectBtn.setOnClickListener(v -> launchManualPairing());
         root.addView(connectBtn);
 
         setContentView(scroll);
+        refreshReconnectButton();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        refreshReconnectButton();
+    }
+
+    private void refreshReconnectButton() {
+        String pairedHost = prefs.getString("paired_host", null);
+        String keyHex = prefs.getString("device_key_hex", null);
+        boolean available = pairedHost != null && !pairedHost.isEmpty()
+                && keyHex != null && keyHex.length() == 64;
+        reconnectBtn.setVisibility(available ? android.view.View.VISIBLE : android.view.View.GONE);
+        if (available) {
+            int pPort = prefs.getInt("paired_port", 3460);
+            reconnectBtn.setText("RECONNECT (" + pairedHost + ":" + pPort + ")");
+        }
     }
 
     @Override
@@ -119,59 +161,81 @@ public class MainActivity extends Activity {
 
     private void parseAndConnectQr(String qr) {
         try {
-            Uri uri = Uri.parse(qr.trim());
-            String host = uri.getHost();
-            int port = uri.getPort() > 0 ? uri.getPort() : 3460;
-            int slot = 0;
-            String sParam = uri.getQueryParameter("slot");
-            if (sParam != null) slot = Integer.parseInt(sParam);
-            if (host != null && !host.isEmpty()) {
-                ipInput.setText(host);
-                portInput.setText(String.valueOf(port));
-                slotSpinner.setSelection(Math.max(0, Math.min(2, slot)));
-                launchGamepad(host, port, slot);
-                return;
-            }
-        } catch (Exception ignored) {
+            ProtocolV11.ConnectionConfig cfg = ProtocolV11.ConnectionConfig.parseQrUri(qr);
+            ipInput.setText(cfg.host);
+            portInput.setText(String.valueOf(cfg.port));
+            slotSpinner.setSelection(clampInt(cfg.prefSlot, 0, ProtocolV11.MAX_PLAYERS));
+            saveAndLaunch(cfg);
+        } catch (Exception e) {
+            Toast.makeText(this, "Invalid QR: " + e.getMessage(), Toast.LENGTH_LONG).show();
         }
-        Toast.makeText(this, "Invalid DualPad QR: " + qr, Toast.LENGTH_LONG).show();
     }
 
-    private void launchGamepad(String host, int port, int slot) {
-        if (host.isEmpty()) {
-            Toast.makeText(this, "Enter PC IP or scan QR code", Toast.LENGTH_SHORT).show();
-            return;
+    private void launchManualPairing() {
+        try {
+            ProtocolV11.ConnectionConfig cfg = ProtocolV11.ConnectionConfig.forManual(
+                    ipInput.getText().toString(),
+                    portInput.getText().toString(),
+                    slotSpinner.getSelectedItemPosition(),
+                    codeInput.getText().toString()
+            );
+            saveAndLaunch(cfg);
+        } catch (Exception e) {
+            Toast.makeText(this, e.getMessage(), Toast.LENGTH_LONG).show();
         }
+    }
+
+    private void launchReconnect() {
+        try {
+            String pairedHost = prefs.getString("paired_host", "");
+            String pairedPort = String.valueOf(prefs.getInt("paired_port", 3460));
+            ProtocolV11.ConnectionConfig cfg = ProtocolV11.ConnectionConfig.forReconnect(
+                    pairedHost, pairedPort, slotSpinner.getSelectedItemPosition());
+            saveAndLaunch(cfg);
+        } catch (Exception e) {
+            Toast.makeText(this, e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void saveAndLaunch(ProtocolV11.ConnectionConfig cfg) {
         int style = styleSpinner.getSelectedItemPosition();
         int layout = layoutSpinner.getSelectedItemPosition();
-
         prefs.edit()
-                .putString("host", host)
-                .putInt("port", port)
-                .putInt("slot", slot)
+                .putString("host", cfg.host)
+                .putInt("port", cfg.port)
+                .putInt("slot", cfg.prefSlot)
                 .putInt("style", style)
                 .putInt("layout", layout)
                 .apply();
 
         Intent i = new Intent(this, GamepadActivity.class);
-        i.putExtra("host", host);
-        i.putExtra("port", port);
-        i.putExtra("slot", slot);
+        i.putExtra("pair_mode", cfg.pairMode);
+        i.putExtra("host", cfg.host);
+        i.putExtra("port", cfg.port);
+        i.putExtra("slot", cfg.prefSlot);
+        i.putExtra("invite_id", cfg.inviteId);
+        if (cfg.secretKey != null) {
+            i.putExtra("secret_key", cfg.secretKey);
+        }
         i.putExtra("style", style);
         i.putExtra("layout", layout);
         startActivity(i);
     }
 
-    private int parsePort(String s) {
-        try { return Integer.parseInt(s); } catch (Exception e) { return 3460; }
+    private int clampInt(int v, int min, int max) {
+        return Math.max(min, Math.min(max, v));
+    }
+
+    private int dp(int value) {
+        return Math.round(value * density);
     }
 
     private TextView makeLabel(String text) {
         TextView tv = new TextView(this);
         tv.setText(text);
         tv.setTextColor(0xFF94A3B8);
-        tv.setTextSize(13f);
-        tv.setPadding(6, 0, 0, 8);
+        tv.setTextSize(12.5f);
+        tv.setPadding(dp(3), 0, 0, dp(4));
         return tv;
     }
 
@@ -179,13 +243,14 @@ public class MainActivity extends Activity {
         EditText et = new EditText(this);
         et.setText(value);
         et.setHint(hint);
+        et.setSingleLine(true);
         et.setTextColor(Color.WHITE);
         et.setHintTextColor(0xFF64748B);
-        et.setPadding(32, 26, 32, 26);
+        et.setPadding(dp(14), dp(12), dp(14), dp(12));
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(0xFF111827);
-        bg.setCornerRadius(24f);
-        bg.setStroke(2, 0x3394A3B8);
+        bg.setCornerRadius(dp(12));
+        bg.setStroke(dp(1), 0x3394A3B8);
         et.setBackground(bg);
         return et;
     }
@@ -196,10 +261,10 @@ public class MainActivity extends Activity {
         sp.setAdapter(ad);
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(0xFF111827);
-        bg.setCornerRadius(24f);
-        bg.setStroke(2, 0x3394A3B8);
+        bg.setCornerRadius(dp(12));
+        bg.setStroke(dp(1), 0x3394A3B8);
         sp.setBackground(bg);
-        sp.setPadding(24, 18, 24, 18);
+        sp.setPadding(dp(10), dp(8), dp(10), dp(8));
         return sp;
     }
 
@@ -207,12 +272,12 @@ public class MainActivity extends Activity {
         Button b = new Button(this);
         b.setText(text);
         b.setTextColor(Color.WHITE);
-        b.setTextSize(15.5f);
+        b.setTextSize(14.5f);
         b.getPaint().setFakeBoldText(true);
-        b.setPadding(32, 34, 32, 34);
+        b.setPadding(dp(14), dp(14), dp(14), dp(14));
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(color);
-        bg.setCornerRadius(28f);
+        bg.setCornerRadius(dp(14));
         b.setBackground(bg);
         return b;
     }

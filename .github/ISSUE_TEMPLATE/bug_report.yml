@@ -1,0 +1,48 @@
+name: Bug Report
+description: Report a bug or regression in DualPad v1.2.0-beta.1
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: DualPad Version & Build
+      placeholder: v1.2.0-beta.1 (commit SHA)
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Component
+      options:
+        - Windows PC Hub (Rust)
+        - ViGEmBus Xbox 360 / DualShock 4
+        - Keyboard Emulation
+        - Android App
+        - Dashboard UI
+        - Pairing / Networking / Security
+        - Packaging / Installer
+    validations:
+      required: true
+  - type: textarea
+    id: env
+    attributes:
+      label: Environment
+      description: Windows version, ViGEmBus version, Android version & phone model, router/Wi-Fi band. Never paste pairing codes, tokens, or keys!
+      placeholder: |
+        Windows 11 23H2 / ViGEmBus 1.22.0
+        Android 14 / Pixel 7
+        5 GHz Wi-Fi LAN
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized Diagnostics (remove any personal IPs if desired)
+      description: Export from Dashboard -> Desktop & Diagnostics -> Export JSON.

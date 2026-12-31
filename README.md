@@ -1,70 +1,48 @@
-# 🎮 DualPad — 2-Player Wi-Fi Android Gamepad (`Manette`) for PC
+# DualPad v1.2.0-beta.1 — 4-Player Authenticated Wi-Fi Android Gamepad for PC
 
-Turn **1 or 2 Android phones simultaneously** into real **Xbox 360 gamepads** on Windows (via **ViGEmBus**) over Wi-Fi with **<3 ms UDP latency**, QR code pairing, and full **PlayStation (`△ ○ × □`) ↔ Xbox (`Y B A X`)** toggle.
+Turn **up to 4 Android phones simultaneously** into **Xbox 360** or **DualShock 4** virtual gamepads on Windows (via **ViGEmBus**) or **keyboard controllers** over Wi-Fi — offline on your local network, with zero cloud services, accounts, analytics, or ads.
 
-Built for **2-player split-screen racing (Blur)**, **FIFA / PES**, **fighting games**, and **keyboard/emulator games**.
+> **Status:** Public beta candidate (`v1.2.0-beta.1`). Cloud-validated across Linux, Windows CI compilation/launcher checks, Android API 34 emulator E2E, Playwright, and 4-player soak testing. Physical Windows ViGEmBus / DS4 / PES / multi-phone Wi-Fi hardware validation is pending community feedback.
 
----
+## Highlights in v1.2.0-beta.1
 
-## Features
-- **True 2-Player Simultaneous Controllers (`Player 1` & `Player 2`)**: Plugs in two independent virtual Xbox 360 controllers into Windows via **ViGEmBus** — plus a **Keyboard Mapping mode** switchable per player.
-- **Native Android App (`DualPad.apk`)**:
-  - **Built-in Camera QR Code Scanner** to pair with your PC in 1 second.
-  - **120Hz Multi-Touch Landscape Gamepad**: Dual analog sticks, 8-way D-Pad, `L1/L2`, `R1/R2`, `L3/R3`, `Start/Select/Home`.
-  - **PlayStation ↔ Xbox Toggle**: Switch `△ ○ × □` and `Y B A X` live from either the phone or PC settings.
-  - **3 Built-in Layouts**:
-    - **Full Dual-Stick** (FIFA / PES / GTA)
-    - **Racing Mode** (Blur — huge Brake/Gas triggers + optional **Gyro Tilt Steering**)
-    - **Fighting / Arcade** (large D-Pad + big face buttons)
-  - **On-Phone Layout Editor (`✎ EDIT`)**: Drag any button or stick anywhere, resize (`Size −` / `Size +`), and switch **any button between `HOLD` and `TOGGLE` (On/Off)** (e.g. tap `R1` once to sprint without holding). Saved per layout!
-  - **Haptic Rumble**: Live game vibration from Windows games is sent back to your phone over UDP.
-- **PC Desktop Settings Hub (`dualpad-pc.exe`)**:
-  - Live 2-player controller visualizer with instant **Clicked Button banner & tap history**.
-  - **Interactive Keyboard Key Customizer** per player (click any button and press any PC key, with presets for WASD, Arrows + Numpad, FIFA/PES, and Blur Racing — saved to `dualpad_settings.json`).
-  - **Swap P1 ↔ P2**, **Stick Deadzone slider**, **Test Vibration**, and **Wi-Fi Install APK QR** so you can install `DualPad.apk` on both phones without a USB cable.
-
----
+- **4 Simultaneous Players (Ports 1–4):** Independent sessions, workers, deadzones, trigger thresholds, rumble intensity, arbitrary pairwise swaps & move-to-empty-port, and graceful 5th-player rejection (`All 4 player ports are occupied`).
+- **Per-Port Xbox 360 / DualShock 4 / Keyboard / Disabled:** Native ViGEmBus DualShock 4 support (10-byte ABI verified, Sony VID `0x054C` with PID `0x05C4` on P1/P3 and `0x09CC` on P2/P4 — two supported PIDs, not four unique PIDs, inverted Y-axes, 8-way HAT D-pad, analog triggers, PS/Share/Options, rumble) plus live switching.
+- **Game Profiles & PES Compatibility Mode:** 9 built-in profiles including one-click **PES Compatibility Mode** (`P1/P3 Xbox 360`, `P2/P4 DualShock 4`), up to 32 custom profiles with immutable OS-random IDs, full Create/Update/Rename/Duplicate/Save As/Delete/Set Default/Restore Default, import conflict policies (`reject`/`keepBoth`/`overwrite`), and transactional activation without silent keyboard fallback.
+- **4-Player Keyboard Emulation:** 25 configurable controls (including right stick with hysteresis, independent D-pad, Guide, `Delete`, explicit `Unbind`), cross-player conflict warnings, and 4-player ref-counted shared key ownership.
+- **Windows Desktop Experience:** Hidden-console release build (`--console` optional), native Win32 system tray, single-instance guard, opt-in `HKCU\Run` startup, live XInput/HID device scanner (6-layer identity model), and consent-gated ViGEmBus setup assistant (retired upstream driver; never bundled or auto-installed).
+- **Android Gameplay Upgrades:** Analog L2/R2 triggers with live pressure gauges, `HOLD`/`TOGGLE`/`TURBO` (5/8/10/12/15 Hz), optional floating left joystick, optional volume-key L1/R1 mapping, API 29+ system gesture exclusion, double-back exit guard, and gyro calibration + touch override.
+- **6-Tab Embedded Localhost Dashboard:** Zero `.innerHTML`, strict CSP, CSRF protection, 2×2 color-coded 4-player grid, throttled lightweight telemetry WebSocket updates, sanitized diagnostics log viewer, and responsive layout (`960–1920 px`).
+- **Preserved v1.1 Foundation:** HMAC-SHA256 authenticated UDP (`PROTOCOL_VERSION = 0x11`, `QR_URI_VERSION = 2`), single-use QR invites, manual 6-digit pairing with PC approval, persistent manual disconnect, sustained rumble refresh, monotonic timing, and isolated 10-min LAN APK sharing.
 
 ## Quick Start
-1. **Optional (Recommended for FIFA / PES / Blur / Fighting games):** Install the free [ViGEmBus Windows driver](https://github.com/nefarius/ViGEmBus/releases) once so games see 2 real Xbox 360 controllers. *(Without ViGEmBus, DualPad automatically runs in Keyboard Mode.)*
-2. Double-click `start.bat` (or run `dualpad-pc.exe`).
-3. Click the **Install APK** tab in the QR sidebar and scan with both Android phones to download & install `DualPad.apk` over Wi-Fi (or copy `DualPad.apk` via USB).
-4. Switch back to **Scan in DualPad App**, open **DualPad** on Phone 1 & Phone 2, and tap **📷 SCAN PC QR CODE** — Phone 1 becomes **Player 1** and Phone 2 becomes **Player 2**.
-5. Launch Blur / FIFA / PES / Tekken and play!
 
-> **Firewall Tip:** Allow `dualpad-pc.exe` on **Private networks** if Windows Firewall prompts you (so UDP port `3460` and HTTP port `3459` work over Wi-Fi).
+1. Extract `DualPad-v1.2.0-beta.1-testing.zip` and verify `SHA256SUMS.txt`.
+2. Double-click `windows\start.bat` (no Rust toolchain required). Your browser opens `http://127.0.0.1:3459`.
+3. Install `android\DualPad.apk` (development-signed beta APK) via USB or **Pair & APK → Wi-Fi APK → Enable 10-Min APK Share**.
+4. Pair up to 4 phones via single-use QR or 6-digit manual code with PC approval.
+5. **Optional for Xbox 360 / DualShock 4 modes:** Install ViGEmBus v1.22.0 manually or via **Desktop & Diagnostics → ViGEmBus Setup Assistant** (explicit consent + SHA-256 + Authenticode verification).
 
----
+See [docs/INSTALL-BETA.md](docs/INSTALL-BETA.md) and [docs/RELEASE-NOTES-v1.2.0-beta.1.md](docs/RELEASE-NOTES-v1.2.0-beta.1.md) for full details.
 
-## Build from Source
+## Firewall Ports (Private Networks Only)
 
-### PC Hub (Rust)
-Requires the [Rust toolchain](https://rustup.rs/) on Windows:
-```powershell
-cd pc
-cargo build --release
-copy target\release\dualpad-pc.exe ..\dualpad-pc.exe
-```
+- **UDP `3460`**: Authenticated gamepad protocol (`0x11`).
+- **TCP `3461`**: Isolated LAN APK download listener (active only when 10-min share is enabled).
+- **TCP `3459`**: Localhost admin dashboard — bound strictly to `127.0.0.1`.
 
-### Android APK
-Requires **JDK 21**, **Android SDK (Platform 34 + Build-Tools 35.0.0)**, and `zxing-core-3.5.3.jar`:
-```powershell
-# Optional overrides: $env:JAVA_HOME, $env:ANDROID_HOME, $env:ZXING_JAR, $env:DUALPAD_KEYSTORE
-.\build-apk.ps1
-```
+## Documentation
 
----
+- [Protocol v1.2](docs/protocol-v1.2.md) & [Protocol v1.1](docs/protocol-v1.1.md)
+- [Controller Modes (Xbox / DS4 / Keyboard)](docs/controller-modes.md)
+- [PES Compatibility Mode](docs/pes-compatibility.md)
+- [Game Profiles](docs/profiles.md)
+- [Windows Desktop & Device Scanner](docs/windows-desktop.md)
+- [Android Controls](docs/android-controls.md)
+- [Migration from v1.1](docs/migration-v1.2.md)
+- [Security](docs/security.md) · [Testing](docs/testing.md) · [Building](docs/building.md) · [Troubleshooting](docs/troubleshooting.md)
+- [v1.2 Verification Matrix](docs/v1.2-verification.md) · [v1.2 Feature Matrix](docs/v1.2-feature-matrix.md)
 
-## Project Structure
-```text
-DualPad/
-├── android/         # Native Java Android app (Camera2 + ZXing QR + Multi-touch GamepadView + UDP client)
-├── pc/              # Rust Axum + Tokio PC hub (ViGEmBus XUSB, Win32 SendInput keyboard mode, web UI)
-├── build-apk.ps1    # Standalone JDK + Android SDK APK build & sign script
-├── start.bat        # Builds (if missing) and launches dualpad-pc.exe
-├── DualPad.apk      # Prebuilt signed Android app
-└── dualpad-pc.exe   # Prebuilt Windows PC hub
-```
+## Licensing Note
 
-## License
-[MIT](LICENSE)
+The DualPad v1.2 features in this branch were independently implemented in clean-room fashion on top of our verified v1.1 baseline (`b3fb646`). No external binaries, APKs, driver installers, or signing keys are bundled.
